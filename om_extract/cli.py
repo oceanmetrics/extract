@@ -1,6 +1,7 @@
 """Command line entry point (`om-extract`). It parses arguments and calls the functions in `om_extract/`; it holds no logic."""
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -202,9 +203,9 @@ def main(argv: list[str] | None = None) -> int:
     return 0 if res["verdict"]["pass"] else 1
   if args.command == "stats-collection":
     from om_extract import stats_collection as stc
-    from om_extract.storage import storage_host_from_env
+    from om_extract.storage import STORAGE_ENV, read_host
     try:
-      res = stc.rebuild(stc.read_units(args.units), args.out, host=args.host or storage_host_from_env(),
+      res = stc.rebuild(stc.read_units(args.units), args.out, host=read_host(args.host, os.environ.get(STORAGE_ENV)),
                         local_items=args.items, fetch=stc.http_fetch)
     except (OSError, ValueError, RuntimeError, KeyError) as e:
       for line in str(e).splitlines():

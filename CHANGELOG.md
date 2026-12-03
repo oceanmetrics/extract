@@ -1,3 +1,15 @@
+# om-extract 0.6.6 (2026-12-03)
+
+- The S3 bucket is retired (read-only, then deleted): no run reads it. `om_extract.storage.read_host(*candidates)` is
+  `resolve_storage_host()` for a host that is READ, and never returns a retired host (`RETIRED_HOSTS`: the path-style
+  and virtual-hosted S3 addresses): a setting that names one (`OM_STORAGE=s3`, `--host s3`, the url) warns and reads
+  `https://storage.oceanmetrics.io`. `storage_host_from_env()` and `om-extract stats-collection --host` go through it,
+  so the rollback `OM_STORAGE=s3` of 0.6.3 is gone.
+- `S3_PATH_STYLE` and `S3_VIRTUAL_HOST` stay, as the `from_` hosts of `rewrite_storage_urls()` only: hrefs that older
+  published files carry are still moved to the storage host at read time.
+- Tests: `tests/test_no_s3.py` fails when executed code (the package, the workflow, `pyproject.toml`) names the S3 host
+  or the bucket outside its two-entry allow-list (those two constants); the README's DuckDB example reads the storage host.
+
 # om-extract 0.6.5 (2026-10-24)
 
 - `om_extract.stats_collection`: the stats STAC Collection `gazetteer/stats/collection.json` and `stats.thumb.png`,

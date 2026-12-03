@@ -4,21 +4,28 @@ every pipeline builds its storage urls with `storage_url()` and rebases hrefs wi
 storage cutover (path-style S3 -> storage.oceanmetrics.io on R2) is one setting: `DEFAULT_STORAGE_HOST` below, or per
 run the `OM_STORAGE` environment variable (`storage_host_from_env()`). both implementations are held to the platform's
 case table, `packages/catalog/fixtures/storage/cases.json` (tests/test_storage.py).
+
+the S3 bucket is retired (frozen, then deleted): its two addresses stay here only as the `from_` hosts of
+`rewrite_storage_urls()`, for hrefs that older published files still carry. `read_host()` never returns them, and
+tests/test_no_s3.py fails when any other executed line names the S3 host or the bucket.
 """
 from __future__ import annotations
 
 import os
 import re
 import urllib.parse
+import warnings
 from collections.abc import Iterable, Mapping
 from typing import Any
 
 #: the public host: the om-gazetteer Worker over R2 (since the cutover of 2026-10-23; before it, Caddy 302'd to S3)
 STORAGE_HOST = "https://storage.oceanmetrics.io"
-#: the S3 bucket, path-style: what the apps and pipelines read until the cutover; written until the freeze
+#: the S3 bucket, path-style: what the apps and pipelines read until the cutover. retired: a rewrite source only
 S3_PATH_STYLE = "https://s3.us-east-1.amazonaws.com/oceanmetrics.io-public"
-#: the S3 bucket, virtual-hosted style: a legacy form some older hrefs carry
+#: the S3 bucket, virtual-hosted style: a legacy form some older hrefs carry. retired: a rewrite source only
 S3_VIRTUAL_HOST = "https://oceanmetrics.io-public.s3.amazonaws.com"
+#: the hosts no run reads any more (the S3 bucket is frozen, then deleted): `read_host()` never returns one
+RETIRED_HOSTS = (S3_PATH_STYLE, S3_VIRTUAL_HOST)
 #: the om-gazetteer Worker on workers.dev: the preview and the rehearsal host
 WORKER_PREVIEW = "https://om-gazetteer.ben-f07.workers.dev"
 
@@ -28,8 +35,8 @@ _CONSTANT_NAMES = {"STORAGE_HOST": STORAGE_HOST, "S3_PATH_STYLE": S3_PATH_STYLE,
                    "WORKER_PREVIEW": WORKER_PREVIEW}
 
 #: the host every storage url uses unless a setting overrides it: storage.oceanmetrics.io since the cutover of
-#: 2026-10-23 (week 6 step 2; path-style S3 in 0.6.1 and 0.6.2), flipped with the TS twin (catalog 0.6.0). a rollback is
-#: OM_STORAGE=s3 per run, or this line flipped back in a release
+#: 2026-10-23 (week 6 step 2; path-style S3 in 0.6.1 and 0.6.2), flipped with the TS twin (catalog 0.6.0). there is no
+#: rollback to S3 since 0.6.6: `OM_STORAGE=s3` is refused by `read_host()`
 DEFAULT_STORAGE_HOST = STORAGE_HOST
 
 #: the environment variable a run reads once for its override
@@ -66,9 +73,21 @@ def resolve_storage_host(*candidates: str | None) -> str:
   return DEFAULT_STORAGE_HOST
 
 
+def read_host(*candidates: str | None) -> str:
+  """the host a run READS the bucket from: `resolve_storage_host(*candidates)`, except that a retired host (the S3
+  bucket, by name, constant or url) is never returned: the default is, with a warning that names the setting."""
+  host = resolve_storage_host(*candidates)
+  if host in RETIRED_HOSTS:
+    warnings.warn(f"the S3 bucket is retired and is not read: using {DEFAULT_STORAGE_HOST} "
+                  f"(setting: {next(c for c in candidates if parse_storage_host(c))!r})", stacklevel=2)
+    return DEFAULT_STORAGE_HOST
+  return host
+
+
 def storage_host_from_env(env: Mapping[str, str] | None = None) -> str:
-  """the host a run uses: `OM_STORAGE` (from `env`, default os.environ) when well formed, else the default."""
-  return resolve_storage_host((os.environ if env is None else env).get(STORAGE_ENV))
+  """the host a run uses: `OM_STORAGE` (from `env`, default os.environ) when well formed, else the default. a setting
+  that names the retired S3 bucket is refused (`read_host()`)."""
+  return read_host((os.environ if env is None else env).get(STORAGE_ENV))
 
 
 def storage_url(key: str, host: str | None = None, api_key: str | None = None) -> str:

@@ -79,6 +79,24 @@ def test_env_override_read_once():
   assert st.resolve_storage_host(None, "nope", "preview", "storage") == st.WORKER_PREVIEW
 
 
+def test_the_retired_s3_bucket_is_never_a_read_host():
+  assert st.RETIRED_HOSTS == (st.S3_PATH_STYLE, st.S3_VIRTUAL_HOST)
+  for setting in ("s3", "s3-virtual", "S3_PATH_STYLE", "S3_VIRTUAL_HOST", st.S3_PATH_STYLE, st.S3_VIRTUAL_HOST + "/"):
+    with pytest.warns(UserWarning, match="S3 bucket is retired"):
+      assert st.read_host(setting) == st.STORAGE_HOST
+    with pytest.warns(UserWarning, match="S3 bucket is retired"):
+      assert st.storage_host_from_env({"OM_STORAGE": setting}) == st.STORAGE_HOST
+  # the first well-formed setting decides, as in resolve_storage_host(): a malformed or empty one is skipped
+  with pytest.warns(UserWarning, match="setting: 's3'"):
+    assert st.read_host(None, "", "nope", "s3", "preview") == st.STORAGE_HOST
+  assert st.read_host(None, "preview", "s3") == st.WORKER_PREVIEW
+  assert st.read_host() == st.read_host(None) == st.DEFAULT_STORAGE_HOST
+  assert st.read_host("http://localhost:8787/") == "http://localhost:8787"
+  # the addresses stay rewrite sources: an old href is moved, never fetched
+  assert st.rewrite_storage_urls(f"{st.S3_VIRTUAL_HOST}/gazetteer/index/layers.json", st.RETIRED_HOSTS, "storage") == \
+    "https://storage.oceanmetrics.io/gazetteer/index/layers.json"
+
+
 def test_a_bad_host_names_it():
   with pytest.raises(ValueError, match="not a host: 'bucket'"):
     st.rewrite_storage_urls("x", "bucket", "storage")

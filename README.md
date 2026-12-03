@@ -322,7 +322,7 @@ carry none.
 ```sql
 -- every SST value for every sanctuary, straight from the indicators bucket (published daily)
 SELECT place_id, time, value FROM read_parquet(
-  'https://s3.us-east-1.amazonaws.com/oceanmetrics.io-public/indicators/values/indicator=erddap:dhw_5km:CRW_SST:mean/coll=places/data.parquet')
+  'https://storage.oceanmetrics.io/indicators/values/indicator=erddap:dhw_5km:CRW_SST:mean/coll=places/data.parquet')
 WHERE time_grain = 'year' ORDER BY place_id, time;
 ## Readers
 
@@ -478,9 +478,10 @@ the move.
 
 `om_extract.storage` is where the public bucket is read, the twin of `@oceanmetrics/catalog/storage` (same constants,
 same case table). A pipeline builds its urls with `storage_url("indicators/")` and never keeps a base of its own, so
-the storage cutover is one setting: `DEFAULT_STORAGE_HOST` (path-style S3 until the DNS cutover of
-`storage.oceanmetrics.io`), or per run `OM_STORAGE=storage|s3|preview|<https url>` read once by
-`storage_host_from_env()`.
+the host is one setting: `DEFAULT_STORAGE_HOST` (`https://storage.oceanmetrics.io`, the Worker over R2), or per run
+`OM_STORAGE=storage|preview|<https url>` read once by `storage_host_from_env()`. The S3 bucket is retired: its two
+addresses remain only as the `from_` hosts of `rewrite_storage_urls()` (hrefs in older published files), and
+`read_host()` refuses a setting that names them (`OM_STORAGE=s3` warns and reads the storage host).
 
 ```python
 from om_extract.storage import rewrite_storage_urls, storage_host_from_env, storage_url
