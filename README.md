@@ -92,8 +92,8 @@ The place polygons in the fixtures are NOAA national marine sanctuary boundaries
 values file. It is erddap-places' precompute `computeOne()` in Python: the same lobes, axes, mask, requests and SQL.
 
 ```sh
-uv run om-extract run --collection collection.json --place NMS:CINMS --geometry cinms.wkb \
-  --var CRW_SST --t0 2026-09-01 --t1 2026-09-30 --out out/ [--stat mean_wt] [--coll places] [--slab-dir slabs/]
+uv run om-extract run --collection collection.json --place ONMS:CINMS --geometry cinms.wkb \
+  --var CRW_SST --t0 2026-09-01 --t1 2026-09-30 --out out/ [--stat mean_wt] [--coll noaa_sanctuaries] [--slab-dir slabs/]
 ```
 
 It writes:
@@ -111,7 +111,8 @@ It writes:
 - `n` is the cells with data at the step; `sd` the SD across them for `mean_wt` and `mean`, else null.
 - Rows are at the grid's native grain (`day` for `P1D`, `month` for `P1M`, else from the step in days); aggregation to
   a coarser grain is build week 1.
-- `--coll` defaults from the place id: `NMS:` is `places`, any other authority lowercased.
+- `--coll` defaults from the place id (`places.default_coll()`, the one statement of the rule): `ONMS:` is
+  `noaa_sanctuaries`, `NMS:` is `places`, any other authority lowercased. See "Sanctuaries: one collection" below.
 - `--slab-dir` runs offline: each request URL is read from `<slab-dir>/<sha1 of the URL>.parquet` (the hex sha1 of the
   URL's UTF-8 bytes, `om_extract.run.slab_file(url)`). A URL without a file is an error that names it; the info table
   is one such URL, so the time extent is the catalog's.
@@ -130,7 +131,10 @@ uv run om-extract run --collection https://storage.oceanmetrics.io/gazetteer/erd
 - No `--geometry`: the place is one row of `<base>/<coll>/places.parquet` (`--base`, default the published
   gazetteer), or of the private full-resolution copy `<places-internal>/<coll>/places.parquet` when this machine holds
   one (a reference collection, `mr_*`; `--places-internal`, default `$PLACES_INTERNAL`, else
-  `~/data/oceanmetrics/places-internal`), with its `name` for the Item (`places.place_record()`).
+  `~/data/oceanmetrics/places-internal`), with its `name` for the Item (`places.place_record()`). `--base` may be a
+  local directory holding `<coll>/places.parquet` (columns `place_id`, `geometry` as WKB, and `name`; without a
+  `name` column the place id stands in). With `--geometry` the file carries no name, so the Item is titled by the
+  place id.
 - `--stats-dir DIR` writes, in upload order, `DIR/<dataset>/<variable>/<place>.parquet` (the chunked writer's file),
   `DIR/<dataset>/<variable>/<place>.provenance.json` (`provenance_text()`) and `DIR/items/<dataset>_<variable>_<place
   with - for :>.json`, the Item (`stac.build_item()`, erddap-places' `buildItem()`: lobe-box geometry, the bbox across
@@ -141,6 +145,27 @@ uv run om-extract run --collection https://storage.oceanmetrics.io/gazetteer/erd
   engine's sums differ from the published ones in the last bits, see "Parity"; ledger 2026-10-23) it does not: its
   `OM_STATS_PUBLISH` defaults to a dry run that lists the files and attaches them to the run as an artifact.
 
+**Sanctuaries: one collection.** The gazetteer's sanctuaries are the collection `noaa_sanctuaries`: the 18 sites of
+NOAA's Office of National Marine Sanctuaries, ids `ONMS:<CODE>` (`ONMS:FKNMS`). It replaces the legacy collection
+`places` (the same 18 codes, ids `NMS:<CODE>`), which stays published beside it during the transition and is then
+retired.
+
+- `om-extract run --place ONMS:FKNMS ...` needs no `--coll`: the geometry is read from `noaa_sanctuaries`, and the
+  stats files (`<dataset>/<variable>/ONMS:FKNMS.parquet`, `.provenance.json`), the Item
+  (`items/<dataset>_<variable>_ONMS-FKNMS.json`: its `gazetteer:collection`, its link to the collection, the example id
+  of its `table:columns`) and the values file (`coll=noaa_sanctuaries`) name that collection and that id.
+- `NMS:<CODE>` keeps resolving to `places` for as long as that collection exists, and such a unit is written exactly
+  as before. No run rewrites an id or a collection.
+- `places.canonical_place_id("NMS:FKNMS")` is `"ONMS:FKNMS"` (only the `NMS:` prefix is rewritten; any other id is
+  returned as it is) and `places.canonical_coll("places")` is `"noaa_sanctuaries"`: the alias for callers that migrate
+  (a units list, an adapter).
+- The chunk store is keyed by `<dataset>/<variable>/<place_id>/<mask_key>/`, and neither the mask key nor a chunk file
+  holds the place id: a place's chunk directory copied from `NMS:<CODE>` to `ONMS:<CODE>` is reused whole by a run for
+  the new id when the geometry gives the same mask (a test); a changed boundary is a new mask key and a full refetch.
+  The engine writes the id itself on that run: the `place_id` column of the stats file, the provenance, the Item.
+  A published stats file copied to the new key with its `place_id` column as it was fails the publish gate
+  (`om-extract compare`: the ids are exact columns), so rewrite the column or leave the key empty for a first publish.
+
 **The stats collection** (`gazetteer/stats/collection.json`, which links every Item; erddap-places' `stac.ts` wrote it
 until its precompute went off on 2026-10-24): indicators' daily job rebuilds it after the Items it published,
 
@@ -150,12 +175,14 @@ uv run om-extract stats-collection --units scripts/parity_units.tsv --items out/
 ```
 
 `om_extract.stats_collection.rebuild()` (erddap-places' `buildCollection()`, `writeThumbnail()` and `listedItems()`):
-the Items of the units of the `places` collection, this run's (`--items`) or else the storage host's; a unit without an
-Item is `pending`; the previous collection's link order is kept, a new Item goes at the end by id; the extent is the
-union of the Items' bboxes (across +-180) and their earliest start to latest end; the status summary and the item
-counts by `itemStatus()`; providers and `via` pages from the datasets' collections; the thumbnail from the Items' lobe
-boxes. From the published Items it is the last collection erddap-places wrote byte for byte but `updated` (a test,
-fixture `tests/fixtures/stats_collection/`). It refuses (exit 1, nothing written) on any host answer but 200 or 404.
+the Items of the units of the sanctuaries collection (`noaa_sanctuaries`, and `places` while the list holds units of
+it; the `related` links, the description and the example id of `table:columns` follow the collections of the listed
+units), this run's (`--items`) or else the storage host's; a unit without an Item is `pending`; the previous
+collection's link order is kept, a new Item goes at the end by id; the extent is the union of the Items' bboxes
+(across +-180) and their earliest start to latest end; the status summary and the item counts by `itemStatus()`;
+providers and `via` pages from the datasets' collections; the thumbnail from the Items' lobe boxes. From the
+published Items it is the last collection erddap-places wrote byte for byte but `updated` (a test, fixture
+`tests/fixtures/stats_collection/`). It refuses (exit 1, nothing written) on any host answer but 200 or 404.
 
 In Python the steps are three calls (`om_extract/engine.py`, `om_extract/values.py`):
 
@@ -175,14 +202,15 @@ that file with its provenance and STAC item, and says where they agree. It is th
 stats against the runner's.
 
 ```sh
-uv run om-extract parity --dataset dhw_5km --variable CRW_SST --place NMS:CINMS --out parity/cinms \
+uv run om-extract parity --dataset dhw_5km --variable CRW_SST --place ONMS:CINMS --out parity/cinms \
   --reference-chunks ~/actions-runner/erddap-places/_work/erddap-places/precompute-chunks --fetch all
 # two stats files by the criterion (exit 1 when it fails), e.g. a newly published file against the one it replaced
-uv run om-extract compare new/NMS:CINMS.parquet old/NMS:CINMS.parquet --json compare.json
+uv run om-extract compare new/ONMS:CINMS.parquet old/ONMS:CINMS.parquet --json compare.json
 # the publish gate of indicators' requests.yml: the engine's newer days after the published last date are allowed
-uv run om-extract compare new/NMS:CINMS.parquet old/NMS:CINMS.parquet --allow-newer
-uv run om-extract compare new/NMS:CINMS.parquet --first-publish   # no published file yet: passes
-# every NMS: place, both variables: <out>/<variable>/parity_<place>.json and <out>/summary.md
+uv run om-extract compare new/ONMS:CINMS.parquet old/ONMS:CINMS.parquet --allow-newer
+uv run om-extract compare new/ONMS:CINMS.parquet --first-publish   # no published file yet: passes
+# every sanctuary of --coll (default noaa_sanctuaries: its ONMS: ids; --coll places: the legacy NMS: ids), both
+# variables: <out>/<variable>/parity_<place>.json and <out>/summary.md
 uv run om-extract parity --dataset dhw_5km --variable CRW_SST --variable CRW_BAA --place all --out parity/batch \
   --reference-chunks ~/actions-runner/erddap-places/_work/erddap-places/precompute-chunks --fetch last:3
 ```
@@ -192,6 +220,7 @@ uv run om-extract parity --dataset dhw_5km --variable CRW_SST --variable CRW_BAA
 | `--chunks DIR` | the engine's chunk store (default `<out>/chunks`) |
 | `--out DIR` | `parity.json`, the engine's stats file and provenance in `engine/`, the published ones in `ref/` |
 | `--base URL` | the gazetteer (default `https://storage.oceanmetrics.io/gazetteer`, or a local copy): `erddap/<dataset>/collection.json`, `<coll>/places.parquet`, `stats/...` |
+| `--coll SLUG` | the gazetteer collection of the places (default: of each place by its id, as `run`'s; with `--place all`, `noaa_sanctuaries`) |
 | `--reference-chunks DIR` | the runner's chunk store (`PRECOMPUTE_CHUNKS`), read only |
 | `--fetch all\|none\|last:N` | with `--reference-chunks`, which chunks the engine computes itself; the rest are copied from the runner's store |
 | `--window published\|live` | the published file's `start_date`..`end_date` (default), or `window(ext, 'all')` |
@@ -246,7 +275,8 @@ two requests in flight 0.75 s apart, each slab downloaded with one retry, aggreg
 `JSON.stringify(prov, null, 2)` (`provenance_text()`).
 
 The place geometry comes from the gazetteer by range: `places.place_geometry(place_id, coll, base)` reads one WKB row
-of `<base>/<coll>/places.parquet` through DuckDB (`place_id =` pushed down to the row groups, HTTP ranges).
+of `<base>/<coll>/places.parquet` through DuckDB (`place_id =` pushed down to the row groups, HTTP ranges); `coll`
+defaults to the collection of the place id (`places.default_coll()`).
 
 **What parity found (2026-10-22, `dhw_5km`).** The order-independent columns (`date`, `n`, `min`, `max`, `p10`, `p90`,
 the ids) match exactly on every chunk the engine recomputed (85 CINMS chunks; PacIOOS then stopped answering).
@@ -279,8 +309,8 @@ A **values file** is the output of every indicator producer: one Parquet file pe
 
 | column | type | |
 |---|---|---|
-| `place_id` | string | gazetteer id, `<authority>:<source_id>` (`NMS:CINMS`, `MRGID:8371`) |
-| `coll` | string | gazetteer collection of the place (`places`, `mr_eez`) |
+| `place_id` | string | gazetteer id, `<authority>:<source_id>` (`ONMS:CINMS`, `MRGID:8371`) |
+| `coll` | string | gazetteer collection of the place (`noaa_sanctuaries`, `mr_eez`) |
 | `indicator` | string | `erddap:<dataset>:<variable>:<stat>`, `cmems:<dataset>:<variable>:mean`, `sdg:<series>`, `obis:<metric>[:<eov>]` |
 | `time_grain` | string | `all`, `decade`, `year`, `month` or `day` |
 | `time` | date | first day of the period; null for `all` |
