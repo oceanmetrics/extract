@@ -8,8 +8,12 @@ the collection that links the Items is rebuilt here, after the Items, by indicat
 What is listed (`listed_refs()`), each rule a test:
 
 - the targets are the units (place, gazetteer collection, dataset, variable) of the engine's units list (indicators
-  `scripts/parity_units.tsv`); only the units of the `places` collection are listed (`listedItems()`: the daily run's
-  places; a requested place of another collection has an Item and a file, but no entry here).
+  `scripts/parity_units.tsv`); only the units of the sanctuaries collection are listed (`is_listed()`:
+  `noaa_sanctuaries`, and its legacy twin `places` for as long as the list holds units of it; `listedItems()`: the
+  daily run's places; a requested place of another collection has an Item and a file, but no entry here). Each listed
+  Item carries its unit's collection (`coll`), and what the collection says of place collections comes from those:
+  the `related` links, the description's clause and the example id of `table:columns`. A list of `places` units alone
+  is written as it always was.
 - a unit's Item is the run's own (a unit published in this run) or else the storage host's; a unit with no Item is
   `pending`: no Item link, an entry of `erddap-places:pending` (sorted by id, once each), counted in `item_counts`.
 - the order of the item links (`order_refs()`): the previous collection's order, then the Items it did not link, by
@@ -26,8 +30,9 @@ What the collection says (`build_collection()`), each the TS line:
 - summaries: the datasets and the variables in the order they first appear, the place ids sorted.
 - providers (`datasetProviders()`): every producer / licensor of the datasets' own collections, in dataset order, once
   by name, Ocean Metrics left out; then Ocean Metrics LLC as processor and host, last (PTL-PRV-002).
-- links: root, parent, agents, describedby, a `related` per dataset and one to the places collection, the datasets'
-  `via` pages (`datasetVia()`), then one `item` link per listed Item with its status.
+- links: root, parent, agents, describedby, a `related` per dataset and one per place collection of the listed units
+  (in the order they first appear, each with its title), the datasets' `via` pages (`datasetVia()`), then one `item`
+  link per listed Item with its status.
 - the thumbnail asset (`write_thumbnail()`): the 480x240 PNG of the listed places' lobe boxes (the Items' geometry) on
   a graticule, with its `file:size` and `file:checksum`; `updated` the build time (UTC, whole seconds).
 
@@ -48,8 +53,9 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from om_extract._js import js_json
-from om_extract.stac import (DAILY_COLUMNS, EXT_FILE, EXT_TABLE, PLACES_COLLECTION, PLACES_COLLECTION_TITLE,
-                             STAC_VERSION, file_stats, item_id, item_status, union_bbox)
+from om_extract.places import LEGACY_COLLECTION, SANCTUARIES_COLLECTION, canonical_coll, default_coll
+from om_extract.stac import (EXT_FILE, EXT_TABLE, STAC_VERSION, collection_title, file_stats, item_id, item_status,
+                             table_columns, union_bbox)
 from om_extract.storage import STORAGE_HOST
 
 EXT_PORTOLAN = "https://schemas.portolan-sdi.org/portolan/v0.2.0/schema.json"
@@ -68,7 +74,7 @@ DESCRIPTION = (
   "boundary) and sql/stats_daily.sql or sql/stats_categorical.sql aggregates per day — so a "
   "precomputed row and a live in-browser row agree. Use these when you want the answer now; run "
   "the live query when you want today. An Item's gazetteer:collection names the gazetteer "
-  "collection its place came from (places for the 18 sanctuaries listed here); places of other collections "
+  "collection its place came from ({colls} for the 18 sanctuaries listed here); places of other collections "
   "are precomputed on request and have an Item and a file, but no entry in this collection.")
 KEYWORDS = ["statistics", "time series", "marine protected areas", "ERDDAP", "griddap", "zonal statistics"]
 
@@ -93,6 +99,24 @@ def read_units(path: str | Path) -> list[dict]:
 
 def unit_id(u: dict) -> str:
   return item_id(u["dataset_id"], u["variable"], u["place_id"])
+
+
+def is_listed(coll: str) -> bool:
+  """Whether the units of a gazetteer collection are listed: the sanctuaries collection, under its own slug
+  (`noaa_sanctuaries`) or the one it supersedes (`places`)."""
+  return canonical_coll(coll) == SANCTUARIES_COLLECTION
+
+
+def ref_coll(ref: dict) -> str:
+  """The gazetteer collection of a listed Item: its unit's (`coll`, set by `listed_refs()`), else the one of its
+  place id (`places.default_coll()`)."""
+  return ref.get("coll") or default_coll(ref["place_id"])
+
+
+def description(colls: list[str]) -> str:
+  """The collection's description, naming the place collections of the listed units (`places`; `noaa_sanctuaries`;
+  `places and noaa_sanctuaries` while the list holds both)."""
+  return DESCRIPTION.format(colls=" and ".join(colls))
 
 
 # -- an Item as the collection reads it ---------------------------------------------------------------------------------
@@ -128,17 +152,18 @@ def ref_status(ref: dict, dataset_collection: dict | None) -> str | None:
 
 # -- what is listed -----------------------------------------------------------------------------------------------------
 def listed_refs(units: Iterable[dict], items: dict[str, dict]) -> tuple[list[dict], list[dict]]:
-  """(the refs of the units' Items, the pending units): the units of the `places` collection only, each Item once;
-  `items` maps an Item id to its ref. Pending: a places unit with no Item, once each, sorted by id."""
+  """(the refs of the units' Items, the pending units): the units of the sanctuaries collection only (`is_listed()`),
+  each Item once, with its unit's collection as `coll`; `items` maps an Item id to its ref. Pending: a listed unit
+  with no Item, once each, sorted by id."""
   listed, pending, seen = [], {}, set()
   for u in units:
-    if u["coll"] != PLACES_COLLECTION:
+    if not is_listed(u["coll"]):
       continue
     k = unit_id(u)
     if k in items:
       if k not in seen:
         seen.add(k)
-        listed.append(items[k])
+        listed.append({**items[k], "coll": u["coll"]})
     else:
       pending[k] = {"id": k, "dataset_id": u["dataset_id"], "variable": u["variable"], "place_id": u["place_id"]}
   return listed, [pending[k] for k in sorted(pending)]
@@ -192,10 +217,14 @@ def _first_seen(xs: Iterable[str]) -> list[str]:
 def build_collection(refs: list[dict], collections: dict[str, dict], pending: list[dict] | None = None, *,
                      thumbnail: dict | None = None, updated: str | None = None) -> dict:
   """`buildCollection()`: the stats Collection over the listed Items `refs` (in link order), the datasets'
-  `collections` (by dataset id), the `pending` units, the thumbnail's `file:size` / `file:checksum` and `updated`."""
+  `collections` (by dataset id), the `pending` units, the thumbnail's `file:size` / `file:checksum` and `updated`.
+  The place collections it names are the refs' own (`ref_coll()`), in the order they first appear."""
   if not refs:
     raise ValueError("build_collection: no Items to list")
   pending = pending or []
+  colls = _first_seen(ref_coll(r) for r in refs)
+  # the example id of the place_id column: the legacy one only while every listed unit is of the legacy collection
+  columns = table_columns(False, LEGACY_COLLECTION if colls == [LEGACY_COLLECTION] else SANCTUARIES_COLLECTION)
   bbox = union_bbox([tuple(r["bbox"]) for r in refs])
   start = sorted(r["start_datetime"] for r in refs)[0]
   end = sorted(r["end_datetime"] for r in refs)[-1]
@@ -206,7 +235,7 @@ def build_collection(refs: list[dict], collections: dict[str, dict], pending: li
   return {
     "type": "Collection", "id": "stats", "stac_version": STAC_VERSION,
     "stac_extensions": [EXT_TABLE, EXT_FILE, EXT_PORTOLAN],
-    "title": TITLE, "description": DESCRIPTION, "license": "CC-BY-4.0", "keywords": list(KEYWORDS),
+    "title": TITLE, "description": description(colls), "license": "CC-BY-4.0", "keywords": list(KEYWORDS),
     "extent": {"spatial": {"bbox": [bbox]}, "temporal": {"interval": [[start, end]]}},
     "providers": dataset_providers(datasets, collections),
     "summaries": {
@@ -218,7 +247,7 @@ def build_collection(refs: list[dict], collections: dict[str, dict], pending: li
     "erddap-places:item_counts": {"complete": count["complete"], "partial": count["partial"], "pending": len(pending)},
     "erddap-places:pending": [{"id": p["id"], "dataset_id": p["dataset_id"], "variable": p["variable"],
                                "place_id": p["place_id"]} for p in pending],
-    "table:columns": DAILY_COLUMNS,
+    "table:columns": columns,
     "assets": {"thumbnail": {"href": f"./{THUMB}", "type": "image/png", "title": "the precomputed places, equirectangular",
                              "roles": ["thumbnail"], **(thumbnail or {})}},
     "updated": updated or utc_now(),
@@ -229,7 +258,8 @@ def build_collection(refs: list[dict], collections: dict[str, dict], pending: li
       {"rel": "describedby", "href": "./README.md", "type": "text/markdown", "title": "Human-readable documentation"},
       *({"rel": "related", "href": f"../erddap/{d}/collection.json", "type": "application/json",
          "title": f"source dataset: {d}"} for d in datasets),
-      {"rel": "related", "href": "../places/collection.json", "type": "application/json", "title": PLACES_COLLECTION_TITLE},
+      *({"rel": "related", "href": f"../{c}/collection.json", "type": "application/json", "title": collection_title(c)}
+        for c in colls),
       *({**v, "rel": "via", "type": "text/html"} for _, v in via if v),
       *({"rel": "item", "href": f"./items/{r['id']}.json", "type": "application/geo+json",
          "title": f"{r['place_id']} — {r['variable']}",
@@ -357,7 +387,7 @@ def rebuild(units: Iterable[dict], out_dir: str | Path, *, host: str = STORAGE_H
   from `<host>/gazetteer/stats/items/<id>.json`; the order comes from the host's current `collection.json`, the
   providers and via pages from `<host>/gazetteer/erddap/<dataset>/collection.json`. Returns
   {collection, thumbnail, items, pending, local, previous}; the thumbnail is written first, the collection last."""
-  units = [u for u in units if u["coll"] == PLACES_COLLECTION]
+  units = [u for u in units if is_listed(u["coll"])]
   base = f"{host.rstrip('/')}/gazetteer"
   local: dict[str, dict] = {}
   for p in local_items:

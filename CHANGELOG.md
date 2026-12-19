@@ -17,6 +17,15 @@
 - `places.canonical_place_id()` (`NMS:FKNMS` is `ONMS:FKNMS`; only the `NMS:` prefix is rewritten, any other id is
   returned unchanged) and `places.canonical_coll()` (`places` is `noaa_sanctuaries`): the alias for callers that
   migrate (a units list, an adapter). No run applies them: a unit asked for `NMS:<CODE>` in `places` is still that unit.
+- The stats Item (`stac.build_item()`, `stac.write_stats()`, `om-extract run --stats-dir`): with no collection given,
+  `gazetteer:collection` and the link to the place's collection are those of the place id (they were `places` whatever
+  the id); the link to `noaa_sanctuaries` is titled `NOAA National Marine Sanctuaries` (`stac.collection_title()`);
+  the example id of the `place_id` column in `table:columns` is `ONMS:HIHWNMS` for every collection but `places`
+  (`stac.table_columns()`). The Item of a `places` unit is the same bytes as before.
+- The stats collection (`om-extract stats-collection`, `stats_collection.rebuild()`) lists the units of
+  `noaa_sanctuaries` as well as those of `places` (`stats_collection.is_listed()`); its `related` links to the place
+  collections, the collection named in its description and the example id of its `table:columns` follow the
+  collections of the listed units. From a list of `places` units alone it is the same bytes as before.
 
 # om-extract 0.6.6 (2026-12-03)
 

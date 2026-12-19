@@ -52,6 +52,19 @@ def test_only_units_of_the_places_collection_are_listed_a_requested_place_is_not
   assert pending == []
 
 
+def test_the_units_of_noaa_sanctuaries_are_listed_and_each_item_carries_its_units_collection():
+  assert [sc.is_listed(c) for c in ("noaa_sanctuaries", "places", "noaa_nerrs", "mr_eez")] == [True, True, False, False]
+  items = {r["id"]: r for r in (ref(pid="ONMS:CINMS"), ref(), ref(pid="NERRS:WEL"))}
+  units = [unit("ONMS:CINMS", "noaa_sanctuaries"), unit("ONMS:FKNMS", "noaa_sanctuaries"), unit(),
+           unit("NERRS:WEL", "noaa_nerrs")]
+  listed, pending = sc.listed_refs(units, items)
+  assert [(r["id"], r["coll"]) for r in listed] == [("dhw_5km_CRW_SST_ONMS-CINMS", "noaa_sanctuaries"),
+                                                    ("dhw_5km_CRW_SST_NMS-CINMS", "places")]
+  assert pending == [{"id": "dhw_5km_CRW_SST_ONMS-FKNMS", "dataset_id": "dhw_5km", "variable": "CRW_SST",
+                      "place_id": "ONMS:FKNMS"}]
+  assert "coll" not in items["dhw_5km_CRW_SST_ONMS-CINMS"]            # the refs given are not changed
+
+
 def test_a_unit_without_an_item_is_pending_once_sorted_by_id():
   items = {ref()["id"]: ref()}
   listed, pending = sc.listed_refs([unit(pid="NMS:PMNM"), unit(), unit(pid="NMS:FKNMS"), unit(pid="NMS:PMNM")], items)
@@ -169,6 +182,48 @@ def test_links_related_per_dataset_then_places_then_via_then_items_with_title():
                            "erddap-places:status": "complete"}
 
 
+def place_links(c):
+  return [(lk["href"], lk["title"]) for lk in c["links"] if lk["rel"] == "related" and "/erddap/" not in lk["href"]]
+
+
+def place_column(c):
+  return next(col["description"] for col in c["table:columns"] if col["name"] == "place_id")
+
+
+def test_a_list_of_noaa_sanctuaries_units_names_that_collection_and_its_ids_not_places():
+  units = [unit("ONMS:FKNMS", "noaa_sanctuaries"), unit("ONMS:CINMS", "noaa_sanctuaries")]
+  listed, _ = sc.listed_refs(units, {r["id"]: r for r in (ref(pid="ONMS:CINMS"), ref(pid="ONMS:FKNMS"))})
+  c = sc.build_collection(listed, {"dhw_5km": dataset()}, updated="x")
+  assert place_links(c) == [("../noaa_sanctuaries/collection.json", "NOAA National Marine Sanctuaries")]
+  assert "(noaa_sanctuaries for the 18 sanctuaries listed here)" in c["description"]
+  assert c["summaries"]["erddap-places:place_id"] == ["ONMS:CINMS", "ONMS:FKNMS"]
+  assert place_column(c) == "gazetteer place id, e.g. ONMS:HIHWNMS"
+  assert [(lk["href"], lk["title"]) for lk in c["links"] if lk["rel"] == "item"] == [
+    ("./items/dhw_5km_CRW_SST_ONMS-FKNMS.json", "ONMS:FKNMS — CRW_SST"),
+    ("./items/dhw_5km_CRW_SST_ONMS-CINMS.json", "ONMS:CINMS — CRW_SST")]
+  assert not any("/places/" in lk["href"] for lk in c["links"]) and "(places for" not in c["description"]
+
+
+def test_a_list_of_places_units_alone_names_places_as_it_always_did():
+  listed, _ = sc.listed_refs([unit()], {ref()["id"]: ref()})
+  c = sc.build_collection(listed, {"dhw_5km": dataset()}, updated="x")
+  assert place_links(c) == [("../places/collection.json", "National Marine Sanctuaries (NMS codes)")]
+  assert "(places for the 18 sanctuaries listed here)" in c["description"]
+  assert place_column(c) == "gazetteer place id, e.g. NMS:HIHWNMS"
+  assert sc.build_collection([ref()], {"dhw_5km": dataset()}, updated="x") == c        # a ref without `coll`: by its id
+
+
+def test_a_list_of_both_collections_links_both_in_the_order_they_first_appear():
+  units = [unit(), unit("ONMS:CINMS", "noaa_sanctuaries"), unit("NMS:FKNMS")]
+  refs = {r["id"]: r for r in (ref(), ref(pid="ONMS:CINMS"), ref(pid="NMS:FKNMS"))}
+  listed, _ = sc.listed_refs(units, refs)
+  c = sc.build_collection(listed, {"dhw_5km": dataset()}, updated="x")
+  assert [href for href, _ in place_links(c)] == ["../places/collection.json", "../noaa_sanctuaries/collection.json"]
+  assert "(places and noaa_sanctuaries for the 18 sanctuaries listed here)" in c["description"]
+  assert c["summaries"]["erddap-places:place_id"] == ["NMS:CINMS", "NMS:FKNMS", "ONMS:CINMS"]
+  assert place_column(c) == "gazetteer place id, e.g. ONMS:HIHWNMS"
+
+
 def test_no_items_is_refused():
   with pytest.raises(ValueError, match="no Items"):
     sc.build_collection([], {})
@@ -226,6 +281,24 @@ def test_rebuild_lists_the_hosts_items_pending_the_missing_and_writes_the_thumbn
   assert c["assets"]["thumbnail"]["file:size"] == (tmp_path / sc.THUMB).stat().st_size
   assert c["assets"]["thumbnail"]["file:checksum"] == sc.file_stats(tmp_path / sc.THUMB)["file:checksum"]
   assert c["updated"] == "2026-10-24T09:30:00Z"
+
+
+def test_rebuild_reads_the_items_of_noaa_sanctuaries_units_under_their_onms_ids(tmp_path):
+  a, b, legacy = item(pid="ONMS:A"), item(pid="ONMS:B"), item(pid="NMS:A")
+  f = host({f"stats/items/{a['id']}.json": a, f"stats/items/{b['id']}.json": b, f"stats/items/{legacy['id']}.json": legacy,
+            "erddap/dhw_5km/collection.json": dataset()})
+  units = [unit("ONMS:B", "noaa_sanctuaries"), unit("ONMS:A", "noaa_sanctuaries"), unit("ONMS:C", "noaa_sanctuaries"),
+           unit("NERRS:WEL", "noaa_nerrs")]
+  res = sc.rebuild(units, tmp_path, fetch=f, updated="2026-12-21T09:30:00Z")
+  assert (res["items"], res["pending"]) == (2, 1)
+  assert sorted(c for c in f.calls if c.startswith("stats/items/")) == [
+    "stats/items/dhw_5km_CRW_SST_ONMS-A.json", "stats/items/dhw_5km_CRW_SST_ONMS-B.json",
+    "stats/items/dhw_5km_CRW_SST_ONMS-C.json"]                         # the legacy Item is not asked for: no unit names it
+  c = json.loads((tmp_path / "collection.json").read_text())
+  assert place_links(c) == [("../noaa_sanctuaries/collection.json", "NOAA National Marine Sanctuaries")]
+  assert c["summaries"]["erddap-places:place_id"] == ["ONMS:A", "ONMS:B"]
+  assert c["erddap-places:pending"] == [{"id": "dhw_5km_CRW_SST_ONMS-C", "dataset_id": "dhw_5km", "variable": "CRW_SST",
+                                         "place_id": "ONMS:C"}]
 
 
 def test_rebuild_takes_the_runs_own_item_over_the_hosts(tmp_path):

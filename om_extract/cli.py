@@ -100,9 +100,10 @@ def _parser() -> argparse.ArgumentParser:
   sc = sub.add_parser("stats-collection", help="rebuild gazetteer/stats/collection.json and its thumbnail from the "
                                                 "published Items of a units list",
                       description="Write <out>/stats.thumb.png and <out>/collection.json (erddap-places' stac.ts "
-                                  "buildCollection(), om_extract.stats_collection): the Items of the units of the places "
-                                  "collection, read from --items (this run's) or the storage host; a unit with no Item "
-                                  "is pending; the previous collection's link order is kept. Exit 1 on any read error.")
+                                  "buildCollection(), om_extract.stats_collection): the Items of the units of the "
+                                  "sanctuaries collection (noaa_sanctuaries, and places while its units are listed), "
+                                  "read from --items (this run's) or the storage host; a unit with no Item is pending; "
+                                  "the previous collection's link order is kept. Exit 1 on any read error.")
   sc.add_argument("--units", required=True, help="the units TSV: place, coll, dataset, variable[, cadence]")
   sc.add_argument("--out", required=True, help="output directory")
   sc.add_argument("--items", action="append", default=[], help="an Item file or a folder of Items published in this "
