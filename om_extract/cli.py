@@ -8,6 +8,7 @@ from pathlib import Path
 from om_extract import __version__
 from om_extract.layers import format_layer_info, layer_info
 from om_extract.notebooks import check_dir, read_blocks, write_index
+from om_extract.places import SANCTUARIES_COLLECTION, default_coll_rule
 from om_extract.readers import UnknownProfile
 from om_extract.readers.erddap import ErddapError, InvalidCollection
 
@@ -40,7 +41,7 @@ def _parser() -> argparse.ArgumentParser:
                        "Toolbox (--dataset, the maintainer's login in ~/.copernicusmarine)")
   rn.add_argument("--collection", help="path or URL of the layer's collection.json (not with --reader copernicus)")
   rn.add_argument("--dataset", help="--reader copernicus: the Copernicus Marine dataset id")
-  rn.add_argument("--place", required=True, help="the gazetteer place id (NMS:CINMS)")
+  rn.add_argument("--place", required=True, help="the gazetteer place id (ONMS:CINMS)")
   rn.add_argument("--geometry", help="the place geometry: a WKB file, or a GeoJSON file (default: read from the "
                                      "gazetteer, --coll and --base)")
   rn.add_argument("--var", required=True, help="the variable (a cube:variables key)")
@@ -49,7 +50,7 @@ def _parser() -> argparse.ArgumentParser:
   rn.add_argument("--out", required=True, help="output directory")
   rn.add_argument("--stat", default="mean_wt",
                   help="the stats column that is the value: mean_wt (default), mean, sd, min, max, p10, p90")
-  rn.add_argument("--coll", help="gazetteer collection of the place (default: NMS: is places, else the authority lowercased)")
+  rn.add_argument("--coll", help=f"gazetteer collection of the place (default by its id: {default_coll_rule()})")
   rn.add_argument("--base", help="the gazetteer base URL or directory for the place geometry "
                                  "(default https://storage.oceanmetrics.io/gazetteer)")
   rn.add_argument("--places-internal", help="the private copies of the reference collections "
@@ -68,12 +69,13 @@ def _parser() -> argparse.ArgumentParser:
   pa.add_argument("--dataset", required=True, help="the ERDDAP collection (dhw_5km)")
   pa.add_argument("--variable", required=True, action="append", help="the variable (repeat for several)")
   pa.add_argument("--place", required=True, action="append",
-                  help="the place id (NMS:CINMS; repeat for several, or 'all' for every NMS: place of --coll)")
+                  help="the place id (ONMS:CINMS; repeat for several, or 'all' for every sanctuary of --coll)")
   pa.add_argument("--chunks", help="the engine's chunk store (default <out>/chunks, per place in a batch)")
   pa.add_argument("--out", default="parity", help="output directory (default ./parity)")
   pa.add_argument("--base", default=None, help="the gazetteer base URL or directory "
                                                "(default https://storage.oceanmetrics.io/gazetteer)")
-  pa.add_argument("--coll", default="places", help="the places collection of the geometry (default places)")
+  pa.add_argument("--coll", help="the gazetteer collection of the places (default: of each place by its id, as "
+                                 f"run's --coll; with --place all, {SANCTUARIES_COLLECTION})")
   pa.add_argument("--reference-chunks", help="the runner's chunk store (PRECOMPUTE_CHUNKS), read only: plan from its "
                                              "chunk names and compare every fetched chunk with it")
   pa.add_argument("--fetch", default="all", help="with --reference-chunks, the chunks the engine computes itself: "
@@ -98,9 +100,10 @@ def _parser() -> argparse.ArgumentParser:
   sc = sub.add_parser("stats-collection", help="rebuild gazetteer/stats/collection.json and its thumbnail from the "
                                                 "published Items of a units list",
                       description="Write <out>/stats.thumb.png and <out>/collection.json (erddap-places' stac.ts "
-                                  "buildCollection(), om_extract.stats_collection): the Items of the units of the places "
-                                  "collection, read from --items (this run's) or the storage host; a unit with no Item "
-                                  "is pending; the previous collection's link order is kept. Exit 1 on any read error.")
+                                  "buildCollection(), om_extract.stats_collection): the Items of the units of the "
+                                  "sanctuaries collection (noaa_sanctuaries, and places while its units are listed), "
+                                  "read from --items (this run's) or the storage host; a unit with no Item is pending; "
+                                  "the previous collection's link order is kept. Exit 1 on any read error.")
   sc.add_argument("--units", required=True, help="the units TSV: place, coll, dataset, variable[, cadence]")
   sc.add_argument("--out", required=True, help="output directory")
   sc.add_argument("--items", action="append", default=[], help="an Item file or a folder of Items published in this "
@@ -111,9 +114,9 @@ def _parser() -> argparse.ArgumentParser:
 
 def _parity(args) -> int:
   from om_extract.parity import run_batch, run_parity, run_with_tries, verdict_table
-  from om_extract.places import GAZETTEER_BASE, place_ids
+  from om_extract.places import GAZETTEER_BASE, sanctuary_ids
   base = args.base or GAZETTEER_BASE
-  places = place_ids(args.coll, base, "NMS:") if args.place == ["all"] else args.place
+  places = sanctuary_ids(args.coll, base) if args.place == ["all"] else args.place
   kw = {"base": base, "coll": args.coll, "reference_chunks": args.reference_chunks, "fetch_mode": args.fetch,
         "window_mode": args.window}
   if len(places) == 1 and len(args.variable) == 1:
@@ -136,7 +139,7 @@ def _parity(args) -> int:
 def _run_copernicus(args) -> dict:
   """`om-extract run --reader copernicus`: the place geometry (the file, else the gazetteer), then
   `readers.copernicus.run()`."""
-  from om_extract.engine import default_coll
+  from om_extract.places import default_coll
   from om_extract.readers import copernicus as cm
   from om_extract.run import read_geometry
   if not args.dataset:

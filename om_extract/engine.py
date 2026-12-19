@@ -34,6 +34,8 @@ import pyarrow as pa
 from om_extract.geom import place_lobes
 from om_extract.layers import Dataset, dataset_of, is_categorical, load_collection
 from om_extract.mask import grid_mask
+# the collection of a place id is stated once, in places.py; the name stays importable from here
+from om_extract.places import default_coll  # noqa: F401
 from om_extract.readers import for_collection
 from om_extract.readers.erddap import (ErddapError, ErddapUnreachable, Fetch, TimeExtent, chunk_days_for, clamp_window,
                                       day, days_between, fetch_axis, griddap_url, info_url, lobe_lon_span, make_fetch,
@@ -147,13 +149,6 @@ def time_window(url: str) -> tuple[str, str] | None:
 def url_template(url: str) -> str:
   """A griddap URL with its time constraint as `({t0}):1:({t1})` (precompute `griddap_url_templates`)."""
   return _TIME_RE.sub(lambda m: f"?{m.group(1)}%5B({{t0}}):1:({{t1}})%5D", url, count=1)
-
-
-def default_coll(place_id: str) -> str:
-  """The gazetteer collection of a place id by its authority: `NMS:` is `places`, any other the authority lowercased
-  (`MRGID:8371` is `mrgid`)."""
-  auth = place_id.split(":", 1)[0]
-  return "places" if auth == "NMS" else auth.lower()
 
 
 def extract(collection: dict | str | Path, place_id: str, geometry_wkb: Any, var: str, t0: str | None = None,

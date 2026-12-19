@@ -127,7 +127,9 @@ def test_categorical_variables_run_stats_categorical_with_the_published_column_n
   north = math.fsum(w for la, _, w in cells if la == 21.5)
   rows = [(r["date"].day, r["class"], r["n"], r["frac_area"], r["pct_cells"]) for r in x.stats.to_pylist()]
   assert [(d, c, n) for d, c, n, _, _ in rows] == [(1, 0, 3), (1, 1, 3), (2, 1, 6), (3, 0, 5), (3, 1, 1)]
-  assert rows[1][3] == pytest.approx(north / total, rel=REL) and rows[2][3] == 1.0
+  # a class that fills the place is 1 within REL, not bit for bit: the engine's sums run in parallel, so their order
+  # (and the last ulp) is not fixed (regression: CI read 0.9999999999999999, 2026-12-19)
+  assert rows[1][3] == pytest.approx(north / total, rel=REL) and rows[2][3] == pytest.approx(1.0, rel=REL)
   assert rows[4][3] == pytest.approx(0.7994803933429656 / total, rel=REL) and rows[0][4] == 50.0
 
 
@@ -191,6 +193,11 @@ def test_a_variable_the_collection_lacks_and_a_place_without_polygons_raise():
 
 def test_default_coll_is_places_for_nms_and_the_lowercased_authority_otherwise():
   assert [default_coll(p) for p in ("NMS:CINMS", "MRGID:8371", "TEST:square")] == ["places", "mrgid", "test"]
+
+
+def test_default_coll_is_noaa_sanctuaries_for_onms():
+  # regression (2026-12-19): the authority lowercased gave `onms`, which is no collection
+  assert default_coll("ONMS:FKNMS") == "noaa_sanctuaries"
 
 
 def test_stats_provenance_has_erddap_places_keys():

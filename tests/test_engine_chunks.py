@@ -154,6 +154,48 @@ def test_the_mask_key_names_the_chunk_directory(tmp_path):
   assert x.mask_key == key and x.chunk_dir.endswith(f"sst_deg1/sst/TEST:square/{key}")
 
 
+def test_a_chunk_directory_copied_to_another_place_id_is_reused_whole_when_the_mask_is_the_same(tmp_path):
+  """the re-key of NMS:<CODE> to ONMS:<CODE>: the key hashes the dataset, variable, expression, template and the mask
+  cells, never the place id, and a chunk file holds no place id, so the copied directory is the new id's own and its
+  run fetches no slab; the engine writes the new id itself, into the stats file and the provenance"""
+  import shutil
+  old = run(tmp_path, FakeErddap(end="2026-04-10T12:00:00Z"), pid="NMS:SQ")
+  root = tmp_path / "chunks" / "sst_deg1" / "sst"
+  shutil.copytree(root / "NMS:SQ", root / "ONMS:SQ")
+  erd = FakeErddap(end="2026-04-10T12:00:00Z")
+  new = run(tmp_path, erd, pid="ONMS:SQ")
+  assert erd.slabs == [] and new.fetched == []
+  assert new.kept == [("2026-01-01", "2026-03-31"), ("2026-04-01", "2026-04-10")]
+  assert new.mask_key == old.mask_key and Path(new.chunk_dir) == root / "ONMS:SQ" / old.mask_key
+  for name in chunk_names(new):
+    f = Path(new.chunk_dir) / name
+    assert pq.read_schema(f).names == ["date", "n", "mean", "mean_wt", "sd", "min", "max", "p10", "p90", "weight_sum"]
+    assert b"NMS:SQ" not in f.read_bytes() and f.read_bytes() == (Path(old.chunk_dir) / name).read_bytes()
+  assert set(new.stats["place_id"].to_pylist()) == {"ONMS:SQ"} and set(old.stats["place_id"].to_pylist()) == {"NMS:SQ"}
+  assert new.stats.drop(["place_id"]).equals(old.stats.drop(["place_id"])) and new.rows == 100
+  assert Path(new.stats_path) == tmp_path / "chunks" / ".out" / "sst_deg1" / "sst" / "ONMS:SQ.parquet"
+  p_new, p_old = stats_provenance(new, generated="g"), stats_provenance(old, generated="g")
+  assert p_new["place_id"] == "ONMS:SQ"
+  # the provenance differs in the id and in the stats file's size (the id is in every row), nothing else
+  assert {k for k in p_new if p_new[k] != p_old[k]} == {"place_id", "bytes"}
+
+
+def test_a_copied_chunk_directory_is_not_reused_when_the_mask_differs(tmp_path):
+  """a new boundary is a new mask key: the copied directory stays beside the new one, untouched, and every chunk is
+  fetched again"""
+  import shutil
+  from shapely.geometry import box
+  old = run(tmp_path, FakeErddap(end="2026-04-10T12:00:00Z"), pid="NMS:SQ")
+  root = tmp_path / "chunks" / "sst_deg1" / "sst"
+  shutil.copytree(root / "NMS:SQ", root / "ONMS:SQ")
+  erd = FakeErddap(end="2026-04-10T12:00:00Z")
+  new = run(tmp_path, erd, pid="ONMS:SQ", place=box(10.3, 20.2, 12.6, 21.9))       # 0.2 deg more to the north
+  assert new.mask_key != old.mask_key and new.kept == []
+  assert sorted(erd.slabs) == ["2026-01-01..2026-03-31", "2026-04-01..2026-04-10"]
+  assert sorted(p.name for p in (root / "ONMS:SQ").iterdir()) == sorted([old.mask_key, new.mask_key])
+  assert len(list((root / "ONMS:SQ" / old.mask_key).iterdir())) == 2
+
+
 def test_the_window_can_be_pinned(tmp_path):
   erd = FakeErddap(end="2026-04-10T12:00:00Z")
   x = run(tmp_path, erd, t0="2026-01-01", t1="2026-01-31")

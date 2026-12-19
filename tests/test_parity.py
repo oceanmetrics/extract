@@ -238,6 +238,18 @@ def test_gate_an_engine_that_ends_earlier_fails():
   assert not g["pass"] and g["reasons"] == ["2 key(s) only in the published file (first ['2026-01-04'])"]
 
 
+def test_gate_a_published_file_under_another_place_id_fails_on_the_id_column():
+  # the re-key of NMS:<CODE> to ONMS:<CODE>: a published file copied to the new key with its place_id column as it
+  # was is not the engine's file (the ids are exact columns); rewrite the column, or publish first with no file there
+  def rekeyed(place):
+    t = s5()
+    return t.set_column(t.column_names.index("place_id"), "place_id", pa.array([place] * t.num_rows, pa.string()))
+  g = gate(rekeyed("ONMS:FKNMS"), rekeyed("NMS:FKNMS"), allow_newer=True)
+  assert not g["pass"] and g["reasons"] == ["place_id not exact (5 rows differ)"]
+  assert gate(rekeyed("ONMS:FKNMS"), rekeyed("ONMS:FKNMS"), allow_newer=True)["pass"]
+  assert gate(rekeyed("ONMS:FKNMS"), None, allow_newer=True)["pass"]
+
+
 def test_gate_no_published_file_is_the_first_publish_and_passes():
   g = gate(s5(), None, allow_newer=True)
   assert g["pass"] and g["first_publish"] and g["rows"] is None
@@ -353,15 +365,16 @@ def test_fetched_chunks_are_compared_with_the_reference(tmp_path):
 PID = "TEST:square"
 
 
-def publish(tmp_path):
-  """A local gazetteer copy: the collection, the places file, and a published stats file, provenance and item written
-  by the engine itself from a first chunk store (the 'runner')."""
+def publish(tmp_path, coll="test"):
+  """A local gazetteer copy: the collection, the places file (in `coll`: `test` is the collection of the `TEST:`
+  authority, the harness's default), and a published stats file, provenance and item written by the engine itself
+  from a first chunk store (the 'runner')."""
   gz = tmp_path / "gz"
   (gz / "erddap" / "sst_deg1").mkdir(parents=True)
   (gz / "erddap" / "sst_deg1" / "collection.json").write_text(json.dumps(collection()))
-  (gz / "places").mkdir()
+  (gz / coll).mkdir()
   pq.write_table(pa.table({"place_id": [PID], "geometry": pa.array([wkb("square")], pa.binary())}),
-                 gz / "places" / "places.parquet")
+                 gz / coll / "places.parquet")
   stats = gz / "stats" / "sst_deg1" / "sst"
   stats.mkdir(parents=True)
   x = extract(collection(), PID, wkb("square"), "sst", chunks=tmp_path / "runner", fetch=FakeErddap(),
@@ -388,6 +401,15 @@ def test_the_engine_against_its_own_published_file_is_exact_to_the_byte(tmp_path
   assert "-> exact" in txt and "bytes: equal" in txt
 
 
+def test_the_place_is_read_from_the_collection_of_its_id_unless_one_is_given(tmp_path):
+  gz = publish(tmp_path, coll="places")
+  kw = {"base": gz, "fetch": FakeErddap(), "sleep": lambda s: None}
+  import duckdb
+  with pytest.raises(duckdb.IOException, match="test/places.parquet"):   # TEST:square is looked for in `test`
+    run_parity("sst_deg1", "sst", PID, tmp_path / "out", **kw)
+  assert run_parity("sst_deg1", "sst", PID, tmp_path / "out", coll="places", **kw)["verdict"]["pass"]
+
+
 def test_with_the_runner_store_the_key_matches_and_fresh_chunks_are_compared(tmp_path):
   gz = publish(tmp_path)
   res = run_parity("sst_deg1", "sst", PID, tmp_path / "out", base=gz, fetch=FakeErddap(), sleep=lambda s: None,
@@ -405,6 +427,25 @@ def test_a_batch_writes_one_parity_file_per_place_and_a_summary(tmp_path):
   assert (tmp_path / "out" / "sst" / "parity_TEST:square.json").is_file()
   md = (tmp_path / "out" / "summary.md").read_text()
   assert "| sst | TEST:square | 100 / 100 | exact |" in md and "| sst | TEST:none |" in md
+
+
+def test_place_all_lists_the_sanctuaries_of_the_collection_by_default_noaa_sanctuaries(tmp_path, monkeypatch):
+  """`om-extract parity --place all`: the ONMS: ids of noaa_sanctuaries by default, the NMS: ids of --coll places"""
+  import om_extract.parity as parity_mod
+  for coll, ids in (("noaa_sanctuaries", ["ONMS:BBB", "ONMS:AAA"]), ("places", ["NMS:BBB", "NMS:AAA", "PSGID:1"])):
+    (tmp_path / coll).mkdir()
+    pq.write_table(pa.table({"place_id": ids, "geometry": pa.array([wkb("square")] * len(ids), pa.binary())}),
+                   tmp_path / coll / "places.parquet")
+  seen = []
+
+  def fake(dataset_id, variables, place_ids, out, **kw):
+    seen.append((place_ids, kw["coll"]))
+    return []
+  monkeypatch.setattr(parity_mod, "run_batch", fake)
+  args = ["parity", "--dataset", "sst_deg1", "--variable", "sst", "--place", "all", "--base", str(tmp_path),
+          "--out", str(tmp_path / "out")]
+  assert main(args) == 0 and main([*args, "--coll", "places"]) == 0
+  assert seen == [(["ONMS:AAA", "ONMS:BBB"], None), (["NMS:AAA", "NMS:BBB"], "places")]
 
 
 def test_tries_rest_between_failures_and_raise_the_last():

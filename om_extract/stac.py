@@ -17,6 +17,10 @@ The rules, each the TS line (each a test):
   `gazetteer:collection`, then `erddap-places:*` (place, dataset, variable, `status` and `record_start` when the record
   start is known, categorical, mask cells, lobes, `griddap_urls` when the provenance lists them, the templates, the
   request count).
+- the unit's own collection: `gazetteer:collection` is the collection given, else the one of the place id
+  (`places.default_coll()`: `noaa_sanctuaries` for `ONMS:`, `places` for `NMS:`); the `related` link to it carries the
+  collection's title (`collection_title()`), and the `place_id` column's example id in `table:columns` is in the id
+  space of that collection (`table_columns()`). A unit of the legacy `places` collection is written as it always was.
 - `status` (`itemStatus()`): `complete` when the file starts on or before the dataset's first time step (the
   provenance's `record_start`, else the dataset collection's temporal start), else `partial`.
 - `assets`: `data` (the parquet, its `table:columns`) and `provenance`, with hrefs relative to the Item file
@@ -36,14 +40,21 @@ from urllib.parse import quote
 
 from om_extract._js import js_json
 from om_extract.geom import place_lobes
+from om_extract.places import LEGACY_COLLECTION, SANCTUARIES_COLLECTION, canonical_place_id, default_coll
 
 STAC_VERSION = "1.1.0"
 EXT_TABLE = "https://stac-extensions.github.io/table/v1.2.0/schema.json"
 EXT_FILE = "https://stac-extensions.github.io/file/v2.1.0/schema.json"
-PLACES_COLLECTION = "places"
+# the legacy sanctuaries collection (ids `NMS:<CODE>`) and its title, as erddap-places published them
+PLACES_COLLECTION = LEGACY_COLLECTION
 # what encodeURIComponent leaves as is, beyond the letters, digits and `-_.~` that quote() keeps
 _URI_SAFE = "!*'()"
 PLACES_COLLECTION_TITLE = "National Marine Sanctuaries (NMS codes)"
+#: the titles of the place collections a link names; any other collection is linked by its slug (`collection_title()`)
+COLLECTION_TITLES = {LEGACY_COLLECTION: PLACES_COLLECTION_TITLE,
+                     SANCTUARIES_COLLECTION: "NOAA National Marine Sanctuaries"}
+#: the example id of the `place_id` column, as published for the legacy collection
+EXAMPLE_PLACE_ID = "NMS:HIHWNMS"
 
 DAILY_COLUMNS = [
   {"name": "date", "type": "date", "description": "UTC day of the time step"},
@@ -71,6 +82,23 @@ CATEGORICAL_COLUMNS = [
   {"name": "dataset_id", "type": "string", "description": "ERDDAP datasetID, e.g. dhw_5km"},
   {"name": "variable", "type": "string", "description": "ERDDAP variable, e.g. CLASS"},
 ]
+
+
+def collection_title(coll: str) -> str:
+  """The title a link to a place collection carries: its own (`COLLECTION_TITLES`), else the slug."""
+  return COLLECTION_TITLES.get(coll, coll)
+
+
+def table_columns(categorical: bool, coll: str | None = None) -> list[dict]:
+  """The `table:columns` of a stats file of a unit of `coll` (`CATEGORICAL_COLUMNS` or `DAILY_COLUMNS`): for the legacy
+  `places` collection as published (`e.g. NMS:HIHWNMS`), for any other the example id in the id space that is kept
+  (`e.g. ONMS:HIHWNMS`, `canonical_place_id()`)."""
+  cols = CATEGORICAL_COLUMNS if categorical else DAILY_COLUMNS
+  if coll == LEGACY_COLLECTION:
+    return cols
+  example = canonical_place_id(EXAMPLE_PLACE_ID)
+  return [{**c, "description": c["description"].replace(EXAMPLE_PLACE_ID, example)} if c["name"] == "place_id" else c
+          for c in cols]
 
 
 # -- names --------------------------------------------------------------------------------------------------------------
@@ -169,18 +197,19 @@ def item_status(prov: dict, collection: dict | None = None) -> str | None:
 def build_item(prov: dict, geometry: Any, place_name: str, dataset_title: str, *, coll: str | None = None,
                collection: dict | None = None, stats_root: str | Path | None = None) -> dict:
   """The stats Item of one provenance (`buildItem()`). `geometry` is the place's (WKB, GeoJSON or shapely), `coll`
-  its gazetteer collection (default `places`), `collection` the dataset's STAC collection (its `via` link and temporal
-  start), `stats_root` the local `stats/` folder holding the files (for their `file:size` and `file:checksum`)."""
+  its gazetteer collection (default: the one of the place id, `places.default_coll()`), `collection` the dataset's
+  STAC collection (its `via` link and temporal start), `stats_root` the local `stats/` folder holding the files (for
+  their `file:size` and `file:checksum`)."""
   dsid, var, pid = prov["dataset_id"], prov["variable"], prov["place_id"]
   href = stats_href(dsid, var, pid)
   rel = "../" + href[2:]
   parquet = Path(stats_root) / stats_rel(dsid, var, pid) if stats_root is not None else None
   status = item_status(prov, collection)
   first = record_start(prov, collection)
-  coll = coll or PLACES_COLLECTION
+  coll = coll or default_coll(pid)
   assets = {
     "data": {"href": rel, "type": "application/vnd.apache.parquet", "title": f"{var} statistics for {place_name}",
-             "roles": ["data"], "table:columns": CATEGORICAL_COLUMNS if prov["categorical"] else DAILY_COLUMNS,
+             "roles": ["data"], "table:columns": table_columns(prov["categorical"], coll),
              **file_stats(parquet)},
     "provenance": {"href": rel[: -len(".parquet")] + ".provenance.json", "type": "application/json",
                    "title": "the griddap URLs, mask size and SQL this file was built from", "roles": ["metadata"],
@@ -210,7 +239,7 @@ def build_item(prov: dict, geometry: Any, place_name: str, dataset_title: str, *
     {"rel": "collection", "href": "../collection.json", "type": "application/json"},
     {"rel": "related", "href": f"../../erddap/{dsid}/collection.json", "type": "application/json", "title": dataset_title},
     {"rel": "related", "href": f"../../{coll}/collection.json", "type": "application/json",
-     "title": PLACES_COLLECTION_TITLE if coll == PLACES_COLLECTION else coll},
+     "title": collection_title(coll)},
     *([{**via, "rel": "via", "type": "text/html"}] if via else []),
   ]
   return {"type": "Feature", "stac_version": STAC_VERSION, "stac_extensions": [EXT_TABLE, EXT_FILE],
@@ -227,7 +256,8 @@ def write_stats(x: Any, stats_root: str | Path, geometry: Any, place_name: str, 
                 generated: str | None = None) -> dict:
   """Write a chunked extraction's three `stats/` files under `stats_root`: the parquet (copied from `x.stats_path`
   unless it is already there), its provenance and the Item, in that order (the Item records the others' sizes and
-  checksums). Returns `{"parquet", "provenance", "item"}` paths (the upload order)."""
+  checksums). `coll` is the place's collection for the Item (default: the extraction's, else the one of the place id).
+  Returns `{"parquet", "provenance", "item"}` paths (the upload order)."""
   import shutil
   from om_extract.engine import provenance_text, stats_provenance
   root = Path(stats_root)
@@ -241,7 +271,8 @@ def write_stats(x: Any, stats_root: str | Path, geometry: Any, place_name: str, 
   prov = stats_provenance(x, bytes_=parquet.stat().st_size, generated=generated)
   prov_path = parquet.with_name(parquet.name[: -len(".parquet")] + ".provenance.json")
   prov_path.write_text(provenance_text(prov))
-  item = build_item(prov, geometry, place_name, x.dataset.title, coll=coll, collection=x.collection, stats_root=root)
+  item = build_item(prov, geometry, place_name, x.dataset.title, coll=coll or getattr(x, "coll", None),
+                    collection=x.collection, stats_root=root)
   item_path = root / "items" / f"{item['id']}.json"
   item_path.parent.mkdir(parents=True, exist_ok=True)
   item_path.write_text(item_text(item))
