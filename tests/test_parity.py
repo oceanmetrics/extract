@@ -238,6 +238,18 @@ def test_gate_an_engine_that_ends_earlier_fails():
   assert not g["pass"] and g["reasons"] == ["2 key(s) only in the published file (first ['2026-01-04'])"]
 
 
+def test_gate_a_published_file_under_another_place_id_fails_on_the_id_column():
+  # the re-key of NMS:<CODE> to ONMS:<CODE>: a published file copied to the new key with its place_id column as it
+  # was is not the engine's file (the ids are exact columns); rewrite the column, or publish first with no file there
+  def rekeyed(place):
+    t = s5()
+    return t.set_column(t.column_names.index("place_id"), "place_id", pa.array([place] * t.num_rows, pa.string()))
+  g = gate(rekeyed("ONMS:FKNMS"), rekeyed("NMS:FKNMS"), allow_newer=True)
+  assert not g["pass"] and g["reasons"] == ["place_id not exact (5 rows differ)"]
+  assert gate(rekeyed("ONMS:FKNMS"), rekeyed("ONMS:FKNMS"), allow_newer=True)["pass"]
+  assert gate(rekeyed("ONMS:FKNMS"), None, allow_newer=True)["pass"]
+
+
 def test_gate_no_published_file_is_the_first_publish_and_passes():
   g = gate(s5(), None, allow_newer=True)
   assert g["pass"] and g["first_publish"] and g["rows"] is None
