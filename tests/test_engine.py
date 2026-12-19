@@ -193,6 +193,11 @@ def test_default_coll_is_places_for_nms_and_the_lowercased_authority_otherwise()
   assert [default_coll(p) for p in ("NMS:CINMS", "MRGID:8371", "TEST:square")] == ["places", "mrgid", "test"]
 
 
+def test_default_coll_is_noaa_sanctuaries_for_onms():
+  # regression (2026-12-19): the authority lowercased gave `onms`, which is no collection
+  assert default_coll("ONMS:FKNMS") == "noaa_sanctuaries"
+
+
 def test_stats_provenance_has_erddap_places_keys():
   x, _ = run(value=am_value, place="square_am")
   p = stats_provenance(x, bytes_=123, generated="2026-10-22T00:00:00Z")

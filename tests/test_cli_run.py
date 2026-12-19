@@ -69,6 +69,33 @@ def test_run_stat_and_coll_options(tmp_path):
   assert t["value"].to_pylist() == [8.0, 18.0, 28.0] and set(t["sd"].to_pylist()) == {None}
 
 
+def test_run_defaults_the_collection_of_an_onms_place_to_noaa_sanctuaries(tmp_path, capsys):
+  """the new sanctuary ids need no --coll: the values file, its rows and its provenance name noaa_sanctuaries"""
+  d = setup(tmp_path)
+  args = argv(d)
+  args[args.index("--place") + 1] = "ONMS:AM"
+  assert main(args) == 0
+  values = d / "out" / "values" / "indicator=erddap:sst_deg1:sst:mean" / "coll=noaa_sanctuaries" / "data.parquet"
+  assert f"wrote {values} (3 rows, erddap:sst_deg1:sst:mean, coll noaa_sanctuaries)" in capsys.readouterr().out
+  assert contract.validate_file(values) == []
+  table, prov = contract.read_values(values)
+  assert set(table["coll"].to_pylist()) == {"noaa_sanctuaries"} and set(table["place_id"].to_pylist()) == {"ONMS:AM"}
+  assert prov["coll"] == "noaa_sanctuaries"
+  assert set(pq.read_table(d / "out" / "stats.parquet")["place_id"].to_pylist()) == {"ONMS:AM"}
+  assert json.loads((d / "out" / "provenance.json").read_text())["place_id"] == "ONMS:AM"
+  assert not (d / "out" / "values" / "indicator=erddap:sst_deg1:sst:mean" / "coll=places").exists()
+
+
+def test_the_coll_help_states_the_default_in_the_words_of_the_one_rule():
+  from om_extract.cli import _parser
+  from om_extract.places import default_coll_rule
+  subs = next(a for a in _parser()._actions if getattr(a, "choices", None) and "run" in a.choices).choices
+  helps = {name: {o: a.help for a in subs[name]._actions for o in a.option_strings} for name in ("run", "parity")}
+  assert default_coll_rule() in helps["run"]["--coll"]
+  assert "with --place all, noaa_sanctuaries" in helps["parity"]["--coll"]
+  assert subs["parity"].get_default("coll") is None and subs["run"].get_default("coll") is None
+
+
 def test_run_exits_1_with_the_message_on_a_contract_error(tmp_path, capsys):
   d = setup(tmp_path)
   assert main(argv(d, "--coll", "Not-A-Slug")) == 1
@@ -128,6 +155,41 @@ def test_run_passes_the_chunk_store_the_stats_dir_and_the_gazetteer_to_the_engin
   assert (seen["geometry"], seen["t0"], seen["t1"], seen["chunks"], seen["stats_dir"], seen["base"], seen["coll"]) == (
     None, None, None, "ch", "gz/stats", "gz", "noaa_nerrs")
   assert "wrote items/i.json" in capsys.readouterr().out
+
+
+def test_the_cli_runs_a_chunked_onms_unit_from_a_local_gazetteer_into_a_stats_dir(tmp_path, capsys):
+  """the command of a re-keyed unit, end to end and offline: the place from <base>/noaa_sanctuaries/places.parquet
+  (no --coll, no --geometry), the chunked engine, erddap-places' stats/ layout; every request (the info table, the
+  axes, the slabs) is served from --slab-dir, recorded from the synthetic ERDDAP by a first run"""
+  import pyarrow as pa
+  from fixtures_chunks import FakeErddap
+  from om_extract.engine import extract
+  (tmp_path / "collection.json").write_text(json.dumps(collection()))
+  (tmp_path / "gaz" / "noaa_sanctuaries").mkdir(parents=True)
+  pq.write_table(pa.table({"place_id": ["ONMS:SQ"], "name": ["Square Sanctuary"],
+                           "geometry": pa.array([wkb("square")], pa.binary())}),
+                 tmp_path / "gaz" / "noaa_sanctuaries" / "places.parquet")
+  erd = FakeErddap(end="2026-04-10T12:00:00Z")
+  extract(collection(), "ONMS:SQ", wkb("square"), "sst", chunks=tmp_path / "recorded", fetch=erd, sleep=lambda s: None)
+  (tmp_path / "slabs").mkdir()
+  for u in set(erd.log):
+    (tmp_path / "slabs" / slab_file(u)).write_bytes(erd(u))
+  stats = tmp_path / "out" / "gazetteer" / "stats"
+  assert main(["run", "--collection", str(tmp_path / "collection.json"), "--place", "ONMS:SQ",
+               "--base", str(tmp_path / "gaz"), "--places-internal", str(tmp_path / "none"), "--var", "sst",
+               "--chunks", str(tmp_path / "chunks"), "--stats-dir", str(stats), "--out", str(tmp_path / "out" / "run"),
+               "--slab-dir", str(tmp_path / "slabs")]) == 0
+  out = capsys.readouterr().out
+  values = tmp_path / "out" / "run" / "values" / "indicator=erddap:sst_deg1:sst:mean" / "coll=noaa_sanctuaries" / "data.parquet"
+  assert f"wrote {stats / 'sst_deg1' / 'sst' / 'ONMS:SQ.parquet'}" in out
+  assert f"wrote {stats / 'sst_deg1' / 'sst' / 'ONMS:SQ.provenance.json'}" in out
+  assert f"wrote {stats / 'items' / 'sst_deg1_sst_ONMS-SQ.json'}" in out
+  assert f"wrote {values} (100 rows, erddap:sst_deg1:sst:mean, coll noaa_sanctuaries)" in out
+  item = json.loads((stats / "items" / "sst_deg1_sst_ONMS-SQ.json").read_text())
+  assert item["properties"]["title"] == "Square Sanctuary — sst (sst_deg1)"
+  assert item["properties"]["gazetteer:collection"] == "noaa_sanctuaries"
+  assert sorted(p.name for p in (tmp_path / "chunks" / "sst_deg1" / "sst" / "ONMS:SQ").glob("*/*.parquet")) == [
+    "2026-01-01_2026-03-31.parquet", "2026-04-01_2026-04-10.parquet"]
 
 
 def test_run_without_a_collection_or_a_reader_is_an_error(tmp_path, capsys):

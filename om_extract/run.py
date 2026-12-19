@@ -60,13 +60,15 @@ def run(collection: str | Path, place_id: str, geometry: str | Path | None, var:
   `<out>/values/indicator=<id>/coll=<slug>/data.parquet`. Raises `contract.ContractError` when the rows or the written
   file break the contract.
 
+  `coll` is the place's gazetteer collection (default `places.default_coll(place_id)`: `ONMS:` is `noaa_sanctuaries`):
+  where its geometry is read, the `coll` of the values rows and the Item's `gazetteer:collection`.
   `geometry` None reads the place from the gazetteer (`places.place_record()`: the private copy of a reference
   collection when this machine holds one, else `<base>/<coll>/places.parquet`), with its name for the Item.
   `chunks` runs the chunked engine (`engine.extract(..., chunks=)`: the live extent, the whole record unless `t0`/`t1`
   pin it, only missing chunks fetched). `stats_dir` writes erddap-places' `stats/` layout there (`stac.write_stats()`:
   `<dataset>/<variable>/<place>.parquet`, `.provenance.json`, `items/<id>.json`) instead of `<out>/stats.parquet` and
   `<out>/provenance.json`. Returns `{"stats", "provenance", "values", "rows", "indicator", "coll", "item"}`."""
-  from om_extract.engine import default_coll
+  from om_extract.places import default_coll
   if slab_dir is not None:
     fetch = slab_dir_fetch(slab_dir)
   coll = coll or default_coll(place_id)

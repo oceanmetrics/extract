@@ -146,7 +146,7 @@ def h3_values_rows(x: H3Extraction, *, stat: str = "mean_wt", grain: str | None 
   """The contract rows of an H3 extraction, one per period (or one `all` row): see the module docstring. `grain` may
   only name the layer's own grain."""
   from om_extract.contract import GRAINS, period_start
-  from om_extract.engine import default_coll
+  from om_extract.places import default_coll
   from om_extract.values import COARSER, CONTINUOUS_STATS, SD_STATS, _finite
   if grain is not None and grain != x.time_grain:
     if grain not in GRAINS:

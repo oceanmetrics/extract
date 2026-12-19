@@ -102,6 +102,7 @@ def test_categorical_rows_are_one_per_class_with_the_area_share_and_the_class_co
 
 def test_coll_defaults_from_the_place_authority_and_a_given_coll_wins():
   assert {r["coll"] for r in values_rows(ex(place_id="NMS:SQUARE"))} == {"places"}
+  assert {r["coll"] for r in values_rows(ex(place_id="ONMS:SQUARE"))} == {"noaa_sanctuaries"}
   assert {r["coll"] for r in values_rows(ex(place_id="MRGID:1"))} == {"mrgid"}
   assert {r["coll"] for r in values_rows(ex(coll="mr_eez"))} == {"mr_eez"}
 

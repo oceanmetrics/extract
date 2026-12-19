@@ -1,3 +1,23 @@
+# om-extract 0.6.7 (2026-12-19)
+
+- One sanctuary collection. The gazetteer's sanctuaries are `noaa_sanctuaries` (the 18 sites of NOAA's Office of
+  National Marine Sanctuaries, ids `ONMS:<CODE>`); it replaces the legacy `places` (the same 18 codes, ids
+  `NMS:<CODE>`), which stays published beside it during the transition. `om-extract run --place ONMS:FKNMS ...` needs
+  no `--coll`: the collection of an `ONMS:` id defaults to `noaa_sanctuaries` (it was `onms`, which is no collection),
+  so the geometry is read there and the values file is `coll=noaa_sanctuaries`. An `NMS:` id still defaults to
+  `places`, and such a unit is written as before.
+- `places.default_coll()` is the one statement of that default (`engine.default_coll` is the same function, and
+  `places.default_coll_rule()` is the words the `--coll` help prints). `places.place_geometry()`,
+  `places.place_record()` and `parity.run_parity()` take `coll=None` and resolve it from the place id (they defaulted
+  to `places` whatever the id); `places.place_ids()` defaults to `noaa_sanctuaries`.
+- `om-extract parity --place all` lists the sanctuaries of the collection it is given (`places.sanctuary_ids()`,
+  by the collection's own prefix, `places.coll_prefix()`): the `ONMS:` ids of `noaa_sanctuaries` by default, the `NMS:`
+  ids of `--coll places` as before, every id of any other collection. `--coll` no longer defaults to `places`: without
+  it each place's collection comes from its id.
+- `places.canonical_place_id()` (`NMS:FKNMS` is `ONMS:FKNMS`; only the `NMS:` prefix is rewritten, any other id is
+  returned unchanged) and `places.canonical_coll()` (`places` is `noaa_sanctuaries`): the alias for callers that
+  migrate (a units list, an adapter). No run applies them: a unit asked for `NMS:<CODE>` in `places` is still that unit.
+
 # om-extract 0.6.6 (2026-12-03)
 
 - The S3 bucket is retired (read-only, then deleted): no run reads it. `om_extract.storage.read_host(*candidates)` is

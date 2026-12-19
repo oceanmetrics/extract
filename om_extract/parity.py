@@ -478,7 +478,7 @@ def fetch_reference(dataset_id: str, variable: str, place_id: str, dest: str | P
 
 
 def run_parity(dataset_id: str, variable: str, place_id: str, out: str | Path, *, chunks: str | Path | None = None,
-               base: str | Path = GAZETTEER_BASE, coll: str = "places", reference_chunks: str | Path | None = None,
+               base: str | Path = GAZETTEER_BASE, coll: str | None = None, reference_chunks: str | Path | None = None,
                fetch_mode: str = "all", window_mode: str = "published", fetch: Callable[[str], bytes] | None = None,
                http: Callable[[str], bytes] | None = None, sleep: Callable[[float], None] = _time.sleep,
                log: Callable[[str], None] | None = None, threads: int | None = 1,
@@ -486,12 +486,13 @@ def run_parity(dataset_id: str, variable: str, place_id: str, out: str | Path, *
   """Run the engine for one place and compare it with the published file; write `<out>/<parity_name>`, return it.
 
   `base` is the gazetteer (`https://storage.oceanmetrics.io/gazetteer`, or a local copy): the collection is
-  `<base>/erddap/<dataset>/collection.json`, the place `<base>/<coll>/places.parquet`, the reference
-  `<base>/stats/...`. `chunks` is the engine's store (default `<out>/chunks`). `reference_chunks` is the runner's
-  store, read only: the engine plans from its chunk names, `fetch_mode` says which chunks it computes itself (`all`,
-  `none`, `last:N`, `seed_chunks()`), and every fetched chunk is compared with the runner's. `window_mode`
-  `published` pins the window to the published provenance's `start_date`..`end_date`; `live` takes
-  `window(ext, 'all')`. `fetch` serves ERDDAP, `http` the bucket (both default to HTTP)."""
+  `<base>/erddap/<dataset>/collection.json`, the place `<base>/<coll>/places.parquet` (`coll` default:
+  `places.default_coll(place_id)`), the reference `<base>/stats/...`. `chunks` is the engine's store (default
+  `<out>/chunks`). `reference_chunks` is the runner's store, read only: the engine plans from its chunk names,
+  `fetch_mode` says which chunks it computes itself (`all`, `none`, `last:N`, `seed_chunks()`), and every fetched chunk
+  is compared with the runner's. `window_mode` `published` pins the window to the published provenance's
+  `start_date`..`end_date`; `live` takes `window(ext, 'all')`. `fetch` serves ERDDAP, `http` the bucket (both default
+  to HTTP)."""
   from om_extract.engine import extract, provenance_text, stats_provenance
   from om_extract.places import place_geometry
   from om_extract.readers.erddap import make_fetch

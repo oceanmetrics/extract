@@ -16,8 +16,7 @@ happens here yet (month and year rows from daily ones arrive in build week 1). T
   a categorical variable, and wherever `value` is null.
 - **unit**: the collection's unit of the variable (`degree_C` for a Kelvin unit, which the SQL converts); `1` for a
   categorical variable.
-- **coll**: as given to `extract()`, else by the place id's authority (`NMS:` is `places`, else the authority
-  lowercased).
+- **coll**: as given to `extract()`, else the collection of the place id's authority (`places.default_coll()`).
 - **class**: null for continuous; the class code as a string for categorical, one row per class.
 """
 from __future__ import annotations
@@ -27,7 +26,8 @@ import re
 from typing import Any
 
 from om_extract.contract import GRAINS, period_start, utc_now
-from om_extract.engine import Extraction, default_coll, value_unit
+from om_extract.engine import Extraction, value_unit
+from om_extract.places import default_coll
 
 CONTINUOUS_STATS = ("mean_wt", "mean", "sd", "min", "max", "p10", "p90")
 SD_STATS = ("mean_wt", "mean")
