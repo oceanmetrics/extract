@@ -1,7 +1,7 @@
 # CLAUDE.md
 
 Guidance for Claude Code in `oceanmetrics/extract`: the Python extraction engine of the Ocean Metrics platform. It
-summarises a layer (ERDDAP grid, Zarr, COG, H3 Parquet, point records) by gazetteer places into indicator values with
+summarises a layer (ERDDAP grid, Zarr, COG, H3 Parquet, point records) by gazetteer places into metric values with
 one weighting rule (see README.md "The rule"), on the Mac mini runner and with the same SQL in the browser.
 
 **This repo is public from its first commit.** Never commit secrets, private emails or internal data: no Marine

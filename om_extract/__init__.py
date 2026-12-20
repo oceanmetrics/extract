@@ -1,4 +1,4 @@
-"""Ocean Metrics extraction engine: one rule for summarising a layer by places into indicator values."""
+"""Ocean Metrics extraction engine: one rule for summarising a layer by places into metric values."""
 from importlib.metadata import PackageNotFoundError, version
 
 try:

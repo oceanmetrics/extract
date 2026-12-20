@@ -14,7 +14,7 @@ from om_extract.engine import extract, provenance_text, stats_provenance
 from om_extract.cli import main
 from om_extract.parity import (ITEM_KEYS, SUM_REL, column_verdict, compare_bytes, compare_chunks, compare_files,
                                compare_item, gate, split_newer, verdict_line, compare_provenance, compare_rows, reference_key_dir, rows_verdict,
-                               run_batch, run_parity, run_with_tries, seed_chunks, summary_markdown, ulps, verdict,
+                               read_accept_list, run_batch, run_parity, run_with_tries, seed_chunks, summary_markdown, ulps, verdict,
                                verdict_table)
 
 D = [dt.date(2026, 1, d) for d in (1, 2, 3)]
@@ -282,6 +282,194 @@ def test_compare_cli_allow_newer_and_first_publish(tmp_path, capsys):
   assert "verdict: PASS -> first publish" in capsys.readouterr().out
   assert main(["compare", str(tmp_path / "eng.parquet")]) == 2
   assert main(["compare", str(tmp_path / "eng.parquet"), str(tmp_path / "ref.parquet"), "--first-publish"]) == 2
+
+
+# -- the accept list: a reviewed change of the mask (0.6.8 gave narrow places the cells their outline only clips) ------
+HEAD = "dataset\tvariable\tplace\tcells_old\tcells_new\tweight_sum_old\tweight_sum_new\n"
+ACCEPT = {"ds/v/ONMS:X": {"cells_old": 4, "cells_new": 6, "weight_sum_old": 3.0, "weight_sum_new": 4.0}}
+CHANGED = "the mask change accepted by the list (4 -> 6 cells, weight 3 -> 4)"
+
+
+def ids(n, place="ONMS:X"):
+  return {"place_id": pa.array([place] * n), "dataset_id": pa.array(["ds"] * n), "variable": pa.array(["v"] * n)}
+
+
+def masked(n, w, lo, hi, mean, dates=D, place="ONMS:X"):
+  return pa.table({"date": pa.array(dates, pa.date32()), "n": pa.array(n, pa.int64()), "mean": pa.array(mean, pa.float64()),
+                   "min": pa.array(lo, pa.float64()), "max": pa.array(hi, pa.float64()),
+                   "weight_sum": pa.array(w, pa.float64()), **ids(len(dates), place)})
+
+
+def before(**kw):
+  # a mask of 4 cells, weight 3: every cell has data on day 1, 3 of them on day 2, 2 on day 3
+  return masked(**{"n": (4, 3, 2), "w": (3.0, 2.5, 1.5), "lo": (1.0, 2.0, 3.0), "hi": (5.0, 6.0, 7.0),
+                   "mean": (3.0, 4.0, 5.0), **kw})
+
+
+def after(**kw):
+  # 2 more cells of weight 1 in all: both have data on day 1, one on day 2, none on day 3
+  return masked(**{"n": (6, 4, 2), "w": (4.0, 2.9, 1.5), "lo": (0.5, 2.0, 3.0), "hi": (5.0, 6.5, 7.0),
+                   "mean": (2.9, 4.1, 5.0), **kw})
+
+
+def accepted(new, old, cells=(6, 4), accept=ACCEPT):
+  return gate(new, old, allow_newer=True, accept=accept, mask_cells=cells)
+
+
+def refusal(g):
+  """the list's reasons, after the criterion's own."""
+  p = "not the listed mask change: "
+  assert not g["pass"] and not g["verdict"]["pass"] and not g["accept"]["accepted"]
+  return [r.removeprefix(p) for r in g["reasons"] if r.startswith(p)]
+
+
+def test_accept_a_listed_unit_whose_mask_gained_the_listed_cells_passes_and_the_verdict_says_so():
+  assert not gate(after(), before(), allow_newer=True)["pass"]          # the criterion alone refuses it
+  g = accepted(after(), before())
+  assert g["pass"] and g["reasons"] == [] and g["accept"] == {"unit": "ds/v/ONMS:X", "listed": True, "accepted": True}
+  assert verdict_line(g) == f"verdict: PASS -> {CHANGED}"
+
+
+def test_accept_newer_days_are_set_aside_as_without_the_list():
+  old = before().slice(0, 2)
+  assert accepted(after(), old)["rows_verdict"] == (
+    f"{CHANGED}; 1 newer date(s) after the published 2026-01-02 (2026-01-03, the engine caught up)")
+
+
+def test_accept_the_list_is_not_consulted_when_the_criterion_passes():
+  g = accepted(before(), before(), cells=(None, None))
+  assert g["pass"] and g["accept"] is None and g["rows_verdict"] == "exact"
+
+
+def test_accept_an_unlisted_unit_has_the_verdict_it_had():
+  a, b = after(place="ONMS:Y"), before(place="ONMS:Y")
+  g = accepted(a, b)
+  assert g["accept"] == {"unit": "ds/v/ONMS:Y", "listed": False, "accepted": False}
+  assert (g["pass"], g["reasons"]) == (False, gate(a, b, allow_newer=True)["reasons"])
+
+
+def test_accept_a_line_works_once():
+  # the published file is now the one the line let through: a run that repeats it passes the ordinary criterion, and
+  # any other change is refused, even one whose rows alone would fit the line (a place with land never has all n)
+  assert accepted(after(), after(), cells=(6, 6))["rows_verdict"] == "exact"
+  land, more = before(n=(3, 3, 2), w=(2.5, 2.5, 1.5)), before(n=(4, 3, 2), w=(2.9, 2.5, 1.5))
+  assert accepted(more, land)["pass"]
+  assert refusal(accepted(more, land, cells=(6, 6))) == ["the published file's provenance says 6 mask cells, the list 4"]
+
+
+def test_accept_the_masks_are_the_listed_ones_by_the_two_provenances():
+  assert refusal(accepted(after(), before(), cells=(7, 4))) == ["the engine's provenance says 7 mask cells, the list 6"]
+  assert refusal(accepted(after(), before(), cells=(6, None))) == [
+    "the published file's provenance says no mask_cells, the list 4"]
+
+
+def test_accept_no_date_is_lost_or_added():
+  assert refusal(accepted(after().slice(1), before())) == ["1 date(s) lost"]
+  middle = pa.concat_tables([before().slice(0, 1), before().slice(2)])
+  assert refusal(accepted(after(), middle)) == ["1 date(s) added"]
+
+
+def test_accept_one_row_per_key_and_the_same_schema():
+  twice = pa.concat_tables([after(), after().slice(0, 1)])
+  assert refusal(accepted(twice, before())) == ["1 key(s) more than once in the engine's file"]
+  assert refusal(accepted(after().drop_columns(["mean"]), before())) == ["column mean only in the reference"]
+
+
+def test_accept_no_more_cells_or_weight_than_listed():
+  assert refusal(accepted(after(n=(7, 4, 2)), before())) == [
+    "1 new date(s) do not fit the listed 6 cells of weight 4", "1 date(s) do not gain 0 to 2 cells of weight 0 to 1"]
+  assert refusal(accepted(after(w=(4.0, 3.6, 1.5)), before())) == ["1 date(s) do not gain 0 to 2 cells of weight 0 to 1"]
+
+
+def test_accept_a_date_with_data_in_every_cell_has_the_listed_weight():
+  assert refusal(accepted(after(w=(3.9, 2.9, 1.5)), before())) == ["1 new date(s) do not fit the listed 6 cells of weight 4"]
+  assert refusal(accepted(after(), before(w=(3.1, 2.5, 1.5)))) == [
+    "1 published date(s) do not fit the listed 4 cells of weight 3"]
+  # the order-dependent last bits of a sum are within SUM_REL, as in the criterion
+  assert accepted(after(w=(4.0 * (1 + 1e-12), 2.9, 1.5)), before())["pass"]
+
+
+def test_accept_no_date_loses_cells():
+  assert refusal(accepted(after(n=(6, 2, 2)), before())) == ["1 date(s) do not gain 0 to 2 cells of weight 0 to 1"]
+
+
+def test_accept_a_date_that_gains_no_cell_meets_the_ordinary_criterion():
+  assert refusal(accepted(after(mean=(2.9, 4.1, 5.1)), before())) == [
+    "on the 1 date(s) that gain no cell: mean: max rel 0.02 > 1e-09"]
+
+
+def test_accept_the_published_cells_are_still_there_by_the_days_min_and_max():
+  # a layer whose values moved as well (here up by 0.5) is another change than the mask's
+  assert refusal(accepted(after(lo=(1.5, 2.0, 3.0)), before())) == [
+    "1 date(s) without the published cells (a higher min or a lower max)"]
+  assert refusal(accepted(after(hi=(5.0, 5.9, 7.0)), before())) == [
+    "1 date(s) without the published cells (a higher min or a lower max)"]
+
+
+def classes(rows):
+  # (date, class, n, weight); frac_area and pct_cells follow from them
+  n, w = {}, {}
+  for d, _, k, x in rows:
+    n[d], w[d] = n.get(d, 0) + k, w.get(d, 0.0) + x
+  return pa.table({"date": pa.array([r[0] for r in rows], pa.date32()), "class": pa.array([r[1] for r in rows], pa.int64()),
+                   "n": pa.array([r[2] for r in rows], pa.int64()), "weight": pa.array([r[3] for r in rows], pa.float64()),
+                   "frac_area": pa.array([r[3] / w[r[0]] for r in rows], pa.float64()),
+                   "pct_cells": pa.array([100.0 * r[2] / n[r[0]] for r in rows], pa.float64()), **ids(len(rows))})
+
+
+CAT_OLD = [(D[0], 0, 3, 2.5), (D[0], 1, 1, 0.5), (D[1], 0, 2, 1.5)]
+
+
+def test_accept_a_categorical_unit_by_its_classes_summed_over_the_date():
+  # day 1: the gained cells are in class 0 and in class 2, which the date did not have; day 2 gains no cell
+  g = accepted(classes([(D[0], 0, 4, 3.0), (D[0], 1, 1, 0.5), (D[0], 2, 1, 0.5), (D[1], 0, 2, 1.5)]), classes(CAT_OLD))
+  assert g["pass"] and g["rows_verdict"] == CHANGED
+
+
+def test_accept_a_categorical_unit_loses_no_class_and_no_cell_of_a_class():
+  assert refusal(accepted(classes([(D[0], 0, 6, 4.0), (D[1], 0, 2, 1.5)]), classes(CAT_OLD))) == [
+    "1 class(es) lost on a date"]
+  assert refusal(accepted(classes([(D[0], 0, 2, 1.5), (D[0], 1, 4, 2.5), (D[1], 0, 2, 1.5)]), classes(CAT_OLD))) == [
+    "1 date(s) without the published cells (a class with fewer)"]
+  # a cell that changes class on a date without a gained cell is a value that changed, not the mask
+  why = refusal(accepted(classes([(D[0], 0, 4, 3.0), (D[0], 1, 2, 1.0), (D[1], 0, 1, 1.0), (D[1], 1, 1, 0.5)]), classes(CAT_OLD)))
+  assert why[0].startswith("on the 1 date(s) that gain no cell: 1 key(s) only in the engine's file (first ['2026-01-02, 1'])")
+
+
+def test_read_accept_list_keys_the_units_and_refuses_anything_malformed(tmp_path):
+  f = tmp_path / "list.tsv"
+  f.write_text(f"# why\n{HEAD}ds\tv\tONMS:X\t4\t6\t3.0\t4.0\n")
+  assert read_accept_list(f) == ACCEPT
+  line = "ds\tv\tONMS:X\t4\t6\t3.0\t4.0\n"
+  for text, why in (("ds\tv\n", "the header is not dataset, variable"), ("", "the header is not"),
+                    (HEAD + line + line, "line 3: ds/v/ONMS:X is listed twice"),
+                    (HEAD + "ds\tv\tONMS:X\t4\t6\n", "line 2: not enough values"),
+                    (HEAD + "ds\tv\tONMS:X\tfour\t6\t3\t4\n", "line 2: invalid literal"),
+                    (HEAD + "ds\tv\tONMS:X\t6\t4\t3\t4\n", "line 2: ds/v/ONMS:X does not gain cells and weight"),
+                    (HEAD + "ds\tv\tONMS:X\t4\t6\t3\tnan\n", "line 2: ds/v/ONMS:X does not gain cells and weight")):
+    f.write_text(text)
+    with pytest.raises(ValueError, match=why):
+      read_accept_list(f)
+
+
+def test_compare_cli_accept_mask_reads_the_list_and_the_provenance_beside_each_file(tmp_path, capsys):
+  eng, ref, lst = tmp_path / "new" / "ONMS:X.parquet", tmp_path / "published.parquet", tmp_path / "list.tsv"
+  eng.parent.mkdir()
+  pq.write_table(after(), eng)
+  pq.write_table(before(), ref)
+  lst.write_text(f"{HEAD}ds\tv\tONMS:X\t4\t6\t3.0\t4.0\n")
+  (eng.parent / "ONMS:X.provenance.json").write_text('{"mask_cells": 6}')
+  args = ["compare", str(eng), str(ref), "--allow-newer"]
+  assert main([*args, "--accept-mask", str(lst)]) == 1                  # no provenance beside the published file
+  assert "the published file's provenance says no mask_cells, the list 4" in capsys.readouterr().out
+  (tmp_path / "published.provenance.json").write_text('{"mask_cells": 4}')
+  assert main([*args, "--accept-mask", str(lst), "--json", str(tmp_path / "c.json")]) == 0
+  assert capsys.readouterr().out.endswith(f"accept list: ds/v/ONMS:X is listed\nverdict: PASS -> {CHANGED}\n")
+  assert json.loads((tmp_path / "c.json").read_text())["accept"]["accepted"] is True
+  assert main(args) == 1                                                # without the list, as before
+  assert "accept list" not in capsys.readouterr().out
+  lst.write_text(HEAD + "broken\n")
+  assert main([*args, "--accept-mask", str(lst)]) == 2 and "line 2" in capsys.readouterr().err
 
 
 def test_ulps_counts_representable_doubles():

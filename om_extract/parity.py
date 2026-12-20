@@ -191,7 +191,122 @@ def split_newer(engine: pa.Table, ref: pa.Table) -> tuple[pa.Table, pa.Table, An
   return engine.filter(keep), engine.filter(pc.invert(keep)), ref_last
 
 
-def gate(engine: pa.Table, ref: pa.Table | None, allow_newer: bool = False) -> dict:
+# -- a reviewed change of the mask: the accept list ---------------------------------------------------------------------
+# a new mask rule changes every date of a unit whose mask gains cells, so `verdict()` refuses it, as it must. a person
+# who measured the change lists the unit with its cells and weight sum before and after, and `gate()` lets that one step
+# through: `mask_change()` says what the files must show. the list is used only where the criterion fails.
+ACCEPT_COLUMNS = ("dataset", "variable", "place", "cells_old", "cells_new", "weight_sum_old", "weight_sum_new")
+ID_COLUMNS = ("dataset_id", "variable", "place_id")
+
+
+def read_accept_list(path: str | Path) -> dict[str, dict]:
+  """The accept list, a TSV with the header `ACCEPT_COLUMNS` (`#` lines are comments), as
+  `{"<dataset>/<variable>/<place>": {"cells_old", "cells_new", "weight_sum_old", "weight_sum_new"}}`. ValueError on
+  another header, a malformed line, a unit listed twice, or a line that does not gain cells and weight: the list accepts
+  nothing but a mask that gained cells."""
+  lines = [(i, ln.split("\t")) for i, ln in enumerate(Path(path).read_text().splitlines(), 1)
+           if ln.strip() and not ln.startswith("#")]
+  if not lines or tuple(lines[0][1]) != ACCEPT_COLUMNS:
+    raise ValueError(f"{path}: the header is not {', '.join(ACCEPT_COLUMNS)} (tab separated)")
+  out: dict[str, dict] = {}
+  for i, f in lines[1:]:
+    try:
+      ds, var, place, c0, c1, w0, w1 = f
+      e = {"cells_old": int(c0), "cells_new": int(c1), "weight_sum_old": float(w0), "weight_sum_new": float(w1)}
+    except ValueError as err:
+      raise ValueError(f"{path}, line {i}: {err}") from None
+    unit = f"{ds}/{var}/{place}"
+    if unit in out:
+      raise ValueError(f"{path}, line {i}: {unit} is listed twice")
+    if not (0 < e["cells_old"] < e["cells_new"] and 0 < e["weight_sum_old"] < e["weight_sum_new"] < math.inf):
+      raise ValueError(f"{path}, line {i}: {unit} does not gain cells and weight")
+    out[unit] = e
+  return out
+
+
+def unit_of(t: pa.Table) -> str | None:
+  """`<dataset>/<variable>/<place>` from a stats table's own identity columns; None unless each holds one value."""
+  ids = [set(t[c].to_pylist()) if c in t.column_names else set() for c in ID_COLUMNS]
+  return "/".join(str(v.pop()) for v in ids) if all(len(v) == 1 for v in ids) else None
+
+
+def mask_change(engine: pa.Table, ref: pa.Table, entry: dict, mask_cells: tuple[int | None, int | None]) -> list[str]:
+  """Why the engine's table is not the published one with the listed cells added to its mask (empty: it is).
+
+  `entry` is the unit's line of the accept list, `mask_cells` what the (engine's, published) provenance says. All hold:
+
+  - the masks are the listed ones: `mask_cells` is `cells_new` and `cells_old`. The tables cannot say it: `n` counts the
+    cells with data, and a cell on land never has any. It is also why a line works once: the file it lets through has
+    `cells_new` cells, so the next comparison is not from `cells_old`;
+  - the same schema and ids, the same dates, no class lost, one row per key. A class may be new on a date both have (the
+    gained cells can hold the only cell of a class);
+  - no date has more cells (`n`; categorical: its sum over the classes) or more weight (`weight_sum`; `weight`) than its
+    listed mask, and a date with data in every cell has the listed weight sum (`SUM_REL`);
+  - every date gains between none and all of the listed cells and of their weight;
+  - the cells it had are still there: a date that gains no cell meets the ordinary criterion; on the others `min` is not
+    higher and `max` not lower, and (categorical) no class has fewer cells or less weight.
+
+  `mean`, `mean_wt`, `sd`, `p10`, `p90`, `frac_area` and `pct_cells` of a date that gains cells are what the change is
+  for: they are not compared."""
+  import pyarrow.compute as pc
+  why = [f"{who} provenance says {'no mask_cells' if got is None else f'{got} mask cells'}, the list {want}"
+         for who, got, want in (("the engine's", mask_cells[0], entry["cells_new"]),
+                                ("the published file's", mask_cells[1], entry["cells_old"])) if got != want]
+  cat = "class" in ref.column_names
+  weight = "weight" if cat else "weight_sum"
+  rows = compare_rows(engine, ref)
+  why += rows["schema_diff"]
+  why += [f"no column {c}" for c in ("n", weight, *(() if cat else ("min", "max"))) if c not in ref.column_names]
+  if why:
+    return why
+  why += [f"{c} differs" for c in ID_COLUMNS if c in rows["columns"] and not rows["columns"][c]["exact"]]
+  if rows["duplicate_keys_engine"]:
+    why.append(f"{rows['duplicate_keys_engine']} key(s) more than once in the engine's file")
+  # the first row of a key the published file has twice, as compare_rows() pairs them
+  new, old = ({k: v[0] for k, v in _group(t.to_pylist(), tuple(rows["keys"])).items()} for t in (engine, ref))
+  dates_new, dates_old = {k[0] for k in new}, {k[0] for k in old}
+  for what, n in (("date(s) lost", len(dates_old - dates_new)), ("date(s) added", len(dates_new - dates_old)),
+                  ("class(es) lost on a date", sum(k not in new and k[0] in dates_new for k in old))):
+    if n:
+      why.append(f"{n} {what}")
+
+  def totals(t):
+    out: dict[Any, list] = {}
+    for k, r in t.items():
+      d = out.setdefault(k[0], [0, 0.0])
+      d[0], d[1] = d[0] + r["n"], d[1] + r[weight]
+    return out
+
+  tn, to = totals(new), totals(old)
+  tol = SUM_REL * entry["weight_sum_new"]
+  for who, tot, cells, wsum in (("published", to, entry["cells_old"], entry["weight_sum_old"]),
+                                ("new", tn, entry["cells_new"], entry["weight_sum_new"])):
+    bad = sum(n > cells or w > wsum + tol or (n == cells and w < wsum - tol) for n, w in tot.values())
+    if bad:
+      why.append(f"{bad} {who} date(s) do not fit the listed {cells} cells of weight {wsum:.6g}")
+  gain_n, gain_w = entry["cells_new"] - entry["cells_old"], entry["weight_sum_new"] - entry["weight_sum_old"]
+  both = dates_new & dates_old
+  bad = sum(not (0 <= tn[d][0] - to[d][0] <= gain_n and -tol <= tn[d][1] - to[d][1] <= gain_w + tol) for d in both)
+  if bad:
+    why.append(f"{bad} date(s) do not gain 0 to {gain_n} cells of weight 0 to {gain_w:.6g}")
+  same = pa.array([d for d in both if tn[d][0] == to[d][0]], ref.schema.field("date").type)
+  v = verdict(compare_rows(*(t.filter(pc.is_in(t["date"], value_set=same)) for t in (engine, ref))))
+  if not v["pass"]:
+    why.append(f"on the {len(same)} date(s) that gain no cell: " + ", ".join(v["reasons"]))
+
+  def lost(a, b):
+    if cat:
+      return a["n"] < b["n"] or a[weight] < b[weight] - tol
+    return a["min"] > b["min"] or a["max"] < b["max"]
+  bad = len({k[0] for k in new.keys() & old.keys() if lost(new[k], old[k])})
+  if bad:
+    how = "a class with fewer" if cat else "a higher min or a lower max"
+    why.append(f"{bad} date(s) without the published cells ({how})")
+  return why
+
+
+def gate(engine: pa.Table, ref: pa.Table | None, allow_newer: bool = False, accept: dict[str, dict] | None = None,
+         mask_cells: tuple[int | None, int | None] = (None, None)) -> dict:
   """The publish gate over two stats tables: may the engine's table replace the published one?
 
   - no published table (`ref` None): the first publish, PASS;
@@ -199,13 +314,17 @@ def gate(engine: pa.Table, ref: pa.Table | None, allow_newer: bool = False) -> d
     table's last date are set aside first (`split_newer()`) and listed as `newer_dates`, and the rest must meet the
     criterion, so a key only in the engine's table on or before that date (a middle day the published table lacks)
     still fails, and so does any key only in the published table (a day the engine lost).
+  - with `accept` (`read_accept_list()`), a unit that fails passes all the same when it is listed and the two tables
+    show the listed change of the mask and nothing else (`mask_change()`; `mask_cells` from the two provenances). A unit
+    that passes the criterion or is not listed has the same verdict as without the list.
 
   Returns `{"pass", "reasons", "first_publish", "allow_newer", "ref_last", "newer_rows", "newer_dates", "rows"
-  (compare_rows() or None), "verdict" (verdict() or the first publish's), "rows_verdict"}`."""
+  (compare_rows() or None), "verdict" (verdict() or the first publish's), "rows_verdict", "accept" (None when the list
+  was not needed, else `{"unit", "listed", "accepted"}`)}`."""
   if ref is None:
     v = {"pass": True, "reasons": [], "sums_max_rel": 0.0, "duplicate_keys_ref": 0}
     return {"pass": True, "reasons": [], "first_publish": True, "allow_newer": allow_newer, "ref_last": None,
-            "newer_rows": 0, "newer_dates": [], "rows": None, "verdict": v,
+            "newer_rows": 0, "newer_dates": [], "rows": None, "verdict": v, "accept": None,
             "rows_verdict": f"first publish (no published file; the engine's {engine.num_rows} rows)"}
   if allow_newer:
     win, newer, ref_last = split_newer(engine, ref)
@@ -215,20 +334,48 @@ def gate(engine: pa.Table, ref: pa.Table | None, allow_newer: bool = False) -> d
   v = verdict(rows)
   nd = sorted({str(d) for d in newer["date"].to_pylist()}) if newer.num_rows else []
   rv = rows_verdict(rows)
+  acc = None
+  if accept is not None and not v["pass"]:
+    unit = unit_of(engine)
+    entry = accept.get(unit)
+    acc = {"unit": unit, "listed": entry is not None, "accepted": False}
+    if entry:
+      why = mask_change(win, ref, entry, mask_cells)
+      acc["accepted"] = not why
+      if why:
+        v = {**v, "reasons": v["reasons"] + [f"not the listed mask change: {w}" for w in why]}
+      else:
+        v = {**v, "pass": True, "reasons": []}
+        rv = (f"the mask change accepted by the list ({entry['cells_old']} -> {entry['cells_new']} cells, weight "
+              f"{entry['weight_sum_old']:.6g} -> {entry['weight_sum_new']:.6g})")
   if nd:
     span = nd[0] if len(nd) == 1 else f"{nd[0]}..{nd[-1]}"
     rv += (f"; {len(nd)} newer date(s) after the published {ref_last} ({span}"
            + (", the engine caught up)" if v["pass"] else ", set aside)"))
   return {"pass": v["pass"], "reasons": v["reasons"], "first_publish": False, "allow_newer": allow_newer,
           "ref_last": None if ref_last is None else str(ref_last), "newer_rows": newer.num_rows, "newer_dates": nd,
-          "rows": rows, "verdict": v, "rows_verdict": rv}
+          "rows": rows, "verdict": v, "rows_verdict": rv, "accept": acc}
 
 
-def compare_files(engine_path: str | Path, ref_path: str | Path | None, allow_newer: bool = False) -> dict:
+def provenance_mask_cells(parquet: str | Path) -> int | None:
+  """`mask_cells` of the provenance beside a stats file (`x.parquet`: `x.provenance.json`); None without one."""
+  try:
+    return json.loads(Path(str(parquet).removesuffix(".parquet") + ".provenance.json").read_text())["mask_cells"]
+  except (OSError, ValueError, KeyError, TypeError):
+    return None
+
+
+def compare_files(engine_path: str | Path, ref_path: str | Path | None, allow_newer: bool = False,
+                  accept: dict[str, dict] | None = None) -> dict:
   """Two stats files by the gate (`gate()`): `rows` (`compare_rows()`), `verdict` (`verdict()`), `rows_verdict`,
   `newer_dates` and `bytes` (`compare_bytes()` of the whole files). `ref_path` None is the first publish (no
-  published file): PASS, no rows or bytes compared."""
-  g = gate(pq.read_table(engine_path), None if ref_path is None else pq.read_table(ref_path), allow_newer)
+  published file): PASS, no rows or bytes compared. With `accept` (`read_accept_list()`) the mask of each file is read
+  from the provenance beside it (`provenance_mask_cells()`)."""
+  cells = (None, None)
+  if accept is not None and ref_path is not None:
+    cells = (provenance_mask_cells(engine_path), provenance_mask_cells(ref_path))
+  ref = None if ref_path is None else pq.read_table(ref_path)
+  g = gate(pq.read_table(engine_path), ref, allow_newer, accept, cells)
   rows_exact = g["rows"]["exact"] and not g["newer_rows"] if g["rows"] else None
   return {"engine": str(engine_path), "ref": None if ref_path is None else str(ref_path), **g,
           "bytes": None if ref_path is None else compare_bytes(engine_path, ref_path, rows_exact=rows_exact)}
@@ -260,6 +407,9 @@ def compare_text(res: dict) -> str:
   lines += [f"  {c:<{w}}  {column_verdict(col)}" for c, col in r["columns"].items()]
   lines.append(f"bytes: {'equal' if b['equal'] else 'differ'} ({b['bytes_engine']} vs {b['bytes_ref']})"
                + ("" if b["equal"] else f": {'; '.join(b['reasons'])}"))
+  if res.get("accept"):
+    a = res["accept"]
+    lines.append(f"accept list: {a['unit']} is {'listed' if a['listed'] else 'not listed'}")
   lines.append(f"verdict: {'PASS' if v['pass'] else 'FAIL'} -> {res['rows_verdict']}"
                + ("" if v["pass"] else "\n  " + "\n  ".join(v["reasons"])))
   return "\n".join(lines)

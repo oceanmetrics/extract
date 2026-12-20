@@ -1,3 +1,16 @@
+# om-extract 0.6.9 (2026-12-20)
+
+- `om-extract compare --accept-mask LIST` (`parity.gate(accept=, mask_cells=)`, `parity.compare_files(accept=)`,
+  `parity.read_accept_list()`, `parity.mask_change()`): a reviewed list of the units whose mask gained cells (0.6.8) lets
+  each of them replace its published file once. A unit that passes the criterion never reaches the list, and a unit
+  that is not listed has the verdict it had. A listed unit passes only when the two files show the listed change and
+  nothing else: `mask_cells` of the two provenances is the listed old and new count, the dates are the same, every date
+  gains between none and all of the listed cells and weight, and the published cells are still there (README "The
+  accept list"). The verdict reads `PASS -> the mask change accepted by the list (230 -> 233 cells, weight 122.457 ->
+  122.866)`. Without the option nothing changes.
+- The words say "metric" for a dataset summarised over a place, where they said "indicator" (the README, the package
+  description). No name, path, id or field changes: the `indicator` column and the `indicators/` folder are the same.
+
 # om-extract 0.6.8 (2026-12-20)
 
 - The mask no longer leaves out partial cells of a narrow outline. `grid_mask()` weighs every cell a ring of the place
