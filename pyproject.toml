@@ -1,7 +1,7 @@
 [project]
 name = "om-extract"
-version = "0.6.8"
-description = "Ocean Metrics extraction engine: one rule for summarising a layer by places into indicator values"
+version = "0.6.9"
+description = "Ocean Metrics extraction engine: one rule for summarising a layer by places into metric values"
 readme = "README.md"
 license = "MIT"
 authors = [{ name = "Ocean Metrics LLC", email = "ben@oceanmetrics.io" }]

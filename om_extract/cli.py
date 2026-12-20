@@ -96,6 +96,11 @@ def _parser() -> argparse.ArgumentParser:
                        "listed, the rest must meet the criterion (a key only in either file on or before that date fails)")
   cp.add_argument("--first-publish", action="store_true",
                   help="there is no published file (no REF): the first publish, which passes")
+  cp.add_argument("--accept-mask", metavar="LIST",
+                  help="a reviewed TSV of units whose mask gained cells (dataset, variable, place, cells_old, cells_new, "
+                       "weight_sum_old, weight_sum_new): used when the criterion fails, it passes a listed unit whose two "
+                       "files show that change of the mask and nothing else; needs <file>.provenance.json beside each "
+                       "parquet")
   cp.add_argument("--json", help="also write the comparison to this JSON file")
   sc = sub.add_parser("stats-collection", help="rebuild gazetteer/stats/collection.json and its thumbnail from the "
                                                 "published Items of a units list",
@@ -195,11 +200,16 @@ def main(argv: list[str] | None = None) -> int:
       print(f"no values file: {res['rows']} rows")
     return 0
   if args.command == "compare":
-    from om_extract.parity import compare_files, compare_text
+    from om_extract.parity import compare_files, compare_text, read_accept_list
     if (args.ref is None) != args.first_publish:
       print("error: give the published file REF, or --first-publish when there is none (not both)", file=sys.stderr)
       return 2
-    res = compare_files(args.engine, args.ref, allow_newer=args.allow_newer)
+    try:
+      accept = read_accept_list(args.accept_mask) if args.accept_mask else None
+    except (OSError, ValueError) as e:
+      print(f"error: {e}", file=sys.stderr)
+      return 2
+    res = compare_files(args.engine, args.ref, allow_newer=args.allow_newer, accept=accept)
     print(compare_text(res))
     if args.json:
       Path(args.json).write_text(json.dumps(res, indent=2, default=str) + "\n")

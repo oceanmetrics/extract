@@ -1,7 +1,7 @@
 # extract: the Ocean Metrics extraction engine
 
 `om-extract` is the Python extraction engine of the Ocean Metrics platform: one package that summarises a layer (an
-ERDDAP grid, a Zarr store, a COG, an H3 Parquet table, point records) by gazetteer places into indicator values, with
+ERDDAP grid, a Zarr store, a COG, an H3 Parquet table, point records) by gazetteer places into metric values, with
 one weighting rule, on the Mac mini runner and with the same SQL in the browser.
 
 ## What arrives when
@@ -222,6 +222,8 @@ uv run om-extract compare new/ONMS:CINMS.parquet old/ONMS:CINMS.parquet --json c
 # the publish gate of indicators' requests.yml: the engine's newer days after the published last date are allowed
 uv run om-extract compare new/ONMS:CINMS.parquet old/ONMS:CINMS.parquet --allow-newer
 uv run om-extract compare new/ONMS:CINMS.parquet --first-publish   # no published file yet: passes
+# a reviewed change of the mask: the units of the list, and nothing else of them, may differ ("The accept list", below)
+uv run om-extract compare new/ONMS:FGBNMS.parquet old/ONMS:FGBNMS.parquet --allow-newer --accept-mask mask_changes.tsv
 # every sanctuary of --coll (default noaa_sanctuaries: its ONMS: ids; --coll places: the legacy NMS: ids), both
 # variables: <out>/<variable>/parity_<place>.json and <out>/summary.md
 uv run om-extract parity --dataset dhw_5km --variable CRW_SST --variable CRW_BAA --place all --out parity/batch \
@@ -243,6 +245,27 @@ uv run om-extract parity --dataset dhw_5km --variable CRW_SST --variable CRW_BAA
 published file's last date (the engine caught up) are set aside and listed, and the rest must meet the criterion, so a
 key only in the engine's file on or before that date (a middle day) fails, and so does any key only in the published
 file. A published file with no rows has no last date: an engine row against it fails. `--first-publish` (no REF) passes.
+
+**The accept list** (`--accept-mask LIST`, `parity.mask_change()`) lets a reviewed change of the mask through, once. A new
+mask rule (0.6.8) changes every date of a place that gains cells, so the criterion refuses the unit. The list is a TSV,
+one unit a line: `dataset`, `variable`, `place`, `cells_old`, `cells_new`, `weight_sum_old`, `weight_sum_new` (the mask's
+cells and the sum of their weights, before and after; `#` lines are comments). It is used only where the criterion
+fails, and the unit is the engine's file's own `dataset_id`, `variable` and `place_id`. A listed unit passes when all of
+this holds; an unlisted one keeps its verdict.
+
+- `mask_cells` of the provenance beside each parquet (`x.parquet`, `x.provenance.json`) is `cells_new` for the engine's
+  file and `cells_old` for the published one. The tables cannot show that: `n` counts the cells with data, and a cell
+  on land never has any. After the publish the published file has `cells_new`, so a line cannot be used again.
+- The schema, the ids and the dates are the same, no class is lost, and the engine's file has one row per key. A class may
+  be new on a date both files have: a gained cell can be the only one of its class.
+- On every date `n` grows by 0 to `cells_new - cells_old` and the weight by 0 to `weight_sum_new - weight_sum_old`, within
+  the listed totals, and a date with data in every cell has the listed weight sum (1e-9 relative). The columns are `n`
+  and `weight_sum`; for a categorical variable `n` and `weight`, summed over the classes of the date.
+- The published cells are still there. A date that gains no cell meets the criterion; on any other, `min` is not higher
+  and `max` not lower, and no class has fewer cells or less weight.
+
+`mean`, `mean_wt`, `sd`, `p10`, `p90`, `frac_area` and `pct_cells` are not compared on a date that gains cells: they are what
+the change is for.
 
 It compares:
 
@@ -317,8 +340,8 @@ uv run om-extract --version
 
 ## Contract
 
-A **values file** is the output of every indicator producer: one Parquet file per (indicator, place collection) at
-`values/indicator=<id>/coll=<slug>/data.parquet`, one row per (place, indicator, period), contract 1.2.0:
+A **values file** is the output of every metric producer: one Parquet file per (metric, place collection) at
+`values/indicator=<id>/coll=<slug>/data.parquet`, one row per (place, metric, period), contract 1.2.0:
 
 | column | type | |
 |---|---|---|
@@ -327,7 +350,7 @@ A **values file** is the output of every indicator producer: one Parquet file pe
 | `indicator` | string | `erddap:<dataset>:<variable>:<stat>`, `cmems:<dataset>:<variable>:mean`, `sdg:<series>`, `obis:<metric>[:<eov>]` |
 | `time_grain` | string | `all`, `decade`, `year`, `month` or `day` |
 | `time` | date | first day of the period; null for `all` |
-| `class` | string | categorical indicators only: the class whose area share `value` is |
+| `class` | string | categorical metrics only: the class whose area share `value` is |
 | `value` | double | finite or null |
 | `n` | double | what the value summarises (time steps, records; see the manifest's `n_meaning`) |
 | `sd` | double | contract 1.2: the sample standard deviation (n - 1) of the layer's cell values across the place's cells at that time step, in `unit`; finite and >= 0, or null |
@@ -363,7 +386,7 @@ treats a missing `sd` column as null. `write_values()` always writes 1.2.0 and f
 carry none.
 
 ```sql
--- every SST value for every sanctuary, straight from the indicators bucket (published daily)
+-- every SST value for every sanctuary, straight from the published metrics (daily)
 SELECT place_id, time, value FROM read_parquet(
   'https://storage.oceanmetrics.io/indicators/values/indicator=erddap:dhw_5km:CRW_SST:mean/coll=places/data.parquet')
 WHERE time_grain = 'year' ORDER BY place_id, time;
