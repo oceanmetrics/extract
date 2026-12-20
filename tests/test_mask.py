@@ -12,9 +12,11 @@ import numpy as np
 import pyarrow as pa
 import pytest
 
+from om_extract import mask as mask_module
 from om_extract._v8math import fma_exact, v8_sin
-from om_extract.mask import (MaskTable, axis_edges, clip_polygon, grid_mask, polygon_area, reduce_ring,
-                             reduce_rings, ring_area)
+from om_extract.geom import parts_of, place_lobes
+from om_extract.mask import (MaskTable, _Axis, _batches, _crossed, _Part, axis_edges, clip_polygon, grid_mask,
+                             polygon_area, reduce_ring, reduce_rings, ring_area)
 
 FIX = Path(__file__).parent / "fixtures" / "mask"
 
@@ -128,12 +130,136 @@ def test_weights_include_outside_centre_neighbours():
 
 
 def test_polygon_smaller_than_a_cell_keeps_its_partial_cells():
-  # gridMask.test.ts Gray's Reef: no centre inside, the cells overlapping the bbox get their fraction
+  # mask.test.ts Gray's Reef: no centre inside, the cells its outline passes through get their fraction
   g = poly(sq(-80.95, 31.3, -80.85, 31.4))
   m = grid_mask(g, [31.25, 31.5], [-81, -80.75])
   assert m.n_inside == 0 and len(m) == 4
   assert float(m.weight.sum()) == pytest.approx(0.16, abs=5e-3)
   assert len(grid_mask(g, [31.25, 31.5], [-81, -80.75], weights=False)) == 0
+
+
+@pytest.mark.parametrize("method", ["scan", "turf"])
+def test_an_outline_narrower_than_a_cell_keeps_every_cell_it_passes_through(method):
+  # regression (0.6.8; the engine's mask.test.ts 'an outline narrower than a cell', found against exactextractr): a
+  # block one cell wide with an arm a fifth of a cell high running east through four more cells, between their
+  # centres. only the first of the four touches the cell whose centre is inside, and the other three were left out
+  # of the mask with a fifth of a cell each, when partial cells were the 8 neighbours of the inside cells
+  arm = [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.1), (4.5, 0.1), (4.5, 0.3), (0.5, 0.3), (0.5, 0.5), (-0.5, 0.5), (-0.5, -0.5)]
+  m = grid_mask(poly(arm), [2, 1, 0, -1], [0, 1, 2, 3, 4, 5], method=method)
+  assert (m.method, m.n_inside) == (method, 1)
+  got = {(lon, lat): round(w, 3) for lon, lat, w in zip(m.lon.tolist(), m.lat.tolist(), m.weight.tolist())}
+  assert got == {(0, 0): 1, (1, 0): 0.2, (2, 0): 0.2, (3, 0): 0.2, (4, 0): 0.2}
+
+
+# ── the cells a ring passes through (mask.ts crossed) ─────────────────────────
+def crossed_ts(ax, ay, a, b, into: set) -> None:
+  """mask.ts `crossed()` line for line, on the scalar lookups: what `_crossed()` computes with arrays."""
+  xa, ya = a
+  xb, yb = b
+  i0, i1 = max(0, ax.lower_index(min(xa, xb))), min(ax.n - 1, ax.upper_index(max(xa, xb)))
+  unit = lambda t: 0 if t < 0 else 1 if t > 1 else t
+  for i in range(i0, i1 + 1):
+    y0, y1 = ya, yb
+    if xa != xb:
+      y0 = ya + unit((ax.lo[i] - xa) / (xb - xa)) * (yb - ya)
+      y1 = ya + unit((ax.hi[i] - xa) / (xb - xa)) * (yb - ya)
+    j0, j1 = max(0, ay.lower_index(min(y0, y1))), min(ay.n - 1, ay.upper_index(max(y0, y1)))
+    for j in range(j0, j1 + 1):
+      into.add((i, j))
+
+
+def crossed_cells(rings_of_parts, ax, ay) -> set:
+  """the cells `_crossed()` sets, as (i, j)."""
+  into = np.zeros((ax.n, ay.n), dtype=bool)
+  _crossed([_Part(r) for r in rings_of_parts], ax, ay, into)
+  return set(zip(*(v.tolist() for v in np.nonzero(into))))
+
+
+def test_a_diagonal_segment_crosses_the_cells_along_it_not_its_box():
+  # unit cells 0..4 by 0..3; from (0.2, 0.2) to (3.7, 2.9) the segment is at y 0.82, 1.59 and 2.36 on the column
+  # edges x 1, 2 and 3: column by column the rows it spans, 6 cells of the 12 its box covers
+  ax, ay = _Axis([0.5, 1.5, 2.5, 3.5]), _Axis([0.5, 1.5, 2.5])
+  along = {(0, 0), (1, 0), (1, 1), (2, 1), (2, 2), (3, 2)}
+  assert crossed_cells([[[(0.2, 0.2), (3.7, 2.9)]]], ax, ay) == along
+  assert crossed_cells([[[(3.7, 2.9), (0.2, 0.2)]]], ax, ay) == along  # either direction
+
+
+def test_vertical_horizontal_and_outside_segments():
+  ax, ay = _Axis([0.5, 1.5, 2.5, 3.5]), _Axis([0.5, 1.5, 2.5])
+  assert crossed_cells([[[(1.5, 0.2), (1.5, 2.9)]]], ax, ay) == {(1, 0), (1, 1), (1, 2)}  # vertical: xa == xb
+  assert crossed_cells([[[(0.2, 1.5), (3.9, 1.5)]]], ax, ay) == {(0, 1), (1, 1), (2, 1), (3, 1)}
+  assert crossed_cells([[[(1.2, 1.4), (1.3, 1.6)]]], ax, ay) == {(1, 1)}  # inside one cell
+  # beyond the lattice on either axis: no cell; one that enters it: the cells from where it enters
+  assert crossed_cells([[[(-3.0, 1.5), (-1.0, 1.5)]]], ax, ay) == set()
+  assert crossed_cells([[[(5.0, 0.5), (6.0, 2.5)]]], ax, ay) == set()
+  assert crossed_cells([[[(1.5, 4.0), (2.5, 5.0)]]], ax, ay) == set()
+  assert crossed_cells([[[(-2.0, 0.5), (1.5, 0.5)]]], ax, ay) == {(0, 0), (1, 0)}
+
+
+def test_the_array_lookups_are_the_scalar_lookups():
+  # uniform (by division) and not (by binary search on the upper edges, as the 5-decimal CMEMS axis)
+  rnd = random.Random(11)
+  for vals in ([round(-179.975 + 0.05 * k, 3) for k in range(40)], [round(-180 + k / 12, 5) for k in range(40)],
+               [0.0, 1.0, 3.0, 7.0, 7.5], [4.0]):
+    a = _Axis(vals)
+    xs = a.lo + a.hi + a.val + [a.min - 1, a.max + 1] + [rnd.uniform(a.min - 0.2, a.max + 0.2) for _ in range(2_000)]
+    x = np.array(xs)
+    assert a.lower_indices(x).tolist() == [a.lower_index(v) for v in xs]
+    assert a.upper_indices(x).tolist() == [a.upper_index(v) for v in xs]
+
+
+@pytest.mark.parametrize("case", ["fknms_crw005", "cinms_crw005_desc", "hihwnms_crw005", "hihwnms_cmems083",
+                                  "pmnm_crw005", "pmnm_cmems083"])
+def test_crossed_with_arrays_is_crossed_segment_by_segment(case):
+  # every segment of every ring of the sanctuary outlines, on the axes of the parity fixtures: the cells the
+  # arrays give are the cells of the TS loop written out (crossed_ts), the long straight edges of PMNM included
+  exp = json.loads(gzip.decompress((FIX / f"{case}.json.gz").read_bytes()))
+  wkb = gzip.decompress((FIX / exp["place_wkb"]).read_bytes())
+  for lobe, e in zip(place_lobes(wkb, "TEST"), exp["lobes"]):
+    ax, ay = _Axis(e["lon"]), _Axis(e["lat"])
+    parts = parts_of(lobe)
+    want: set = set()
+    for rings in parts:
+      for ring in rings:
+        for a, b in zip(ring[:-1], ring[1:]):
+          crossed_ts(ax, ay, a, b, want)
+    assert crossed_cells(parts, ax, ay) == want and len(want) > 0
+
+
+def test_crossed_with_arrays_on_random_segments():
+  # segments of every kind, many on the cell edges and the centres, some outside, on a uniform and an uneven axis
+  rnd = random.Random(20261220)
+  for vx, vy in (([round(0.5 + k, 1) for k in range(12)], [round(9.5 - k, 1) for k in range(10)]),
+                 ([0.0, 0.4, 1.1, 2.0, 3.5, 3.6, 5.0, 8.0], [-2.0, -1.0, 0.5, 0.75, 4.0])):
+    ax, ay = _Axis(vx), _Axis(vy)
+    px = ax.lo + ax.hi + ax.val + [ax.min - 2, ax.max + 2]
+    py = ay.lo + ay.hi + ay.val + [ay.min - 2, ay.max + 2]
+    pick = lambda vals, lo, hi: rnd.choice(vals) if rnd.random() < 0.4 else rnd.uniform(lo - 1, hi + 1)
+    for _ in range(3_000):
+      a = (pick(px, ax.min, ax.max), pick(py, ay.min, ay.max))
+      b = (a[0] if rnd.random() < 0.1 else pick(px, ax.min, ax.max), a[1] if rnd.random() < 0.1 else pick(py, ay.min, ay.max))
+      want: set = set()
+      crossed_ts(ax, ay, a, b, want)
+      assert crossed_cells([[[a, b]]], ax, ay) == want, (a, b)
+
+
+def test_batches_are_slices_within_the_budget_in_order_without_a_gap():
+  count = np.array([3, 0, 4, 9, 1, 1, 0, 2])
+  assert list(_batches(count, 100)) == [(0, 8)]  # the whole fits: one slice
+  # 3 + 0 + 4 = 7 > 5, so [3, 0]; 4; 9 is above the budget, a slice of its own; 1 + 1 + 0 + 2 = 4
+  assert list(_batches(count, 5)) == [(0, 2), (2, 3), (3, 4), (4, 8)]
+  assert list(_batches(np.array([], dtype=np.int64), 5)) == []
+
+
+def test_crossed_in_slices_is_crossed_at_once(monkeypatch):
+  # the segments of an outline are taken in slices of _CROSSED_BATCH entries: the cells are the same at any size
+  exp = json.loads(gzip.decompress((FIX / "pmnm_cmems083.json.gz").read_bytes()))
+  lobe, e = place_lobes(gzip.decompress((FIX / exp["place_wkb"]).read_bytes()), "TEST")[0], exp["lobes"][0]
+  ax, ay, parts = _Axis(e["lon"]), _Axis(e["lat"]), parts_of(lobe)
+  at_once = crossed_cells(parts, ax, ay)
+  for budget in (1, 7, 100):
+    monkeypatch.setattr(mask_module, "_CROSSED_BATCH", budget)
+    assert crossed_cells(parts, ax, ay) == at_once and len(at_once) > 0
 
 
 def test_weight_is_capped_at_1():
@@ -144,7 +270,7 @@ def test_weight_is_capped_at_1():
 def test_hole_is_subtracted():
   hole = sq(0.25, 0.25, 0.75, 0.75)[::-1]
   m = grid_mask(poly(sq(-1, -1, 2, 2), hole), [0.5], [0.5])
-  assert m.n_inside == 0  # the centre sits in the hole: the cell is seeded from the part bbox
+  assert m.n_inside == 0  # the centre sits in the hole: the cell is weighed because the hole's ring passes through it
   assert m.weight[0] == pytest.approx(0.75, abs=1e-4)
 
 

@@ -1,12 +1,15 @@
 """The grid mask: which cells of an ERDDAP axis lattice belong to a place, and with what weight.
 
-A port of erddap-places `app/src/lib/gridMask.ts` `gridMask()` (turf 7.4.0 underneath) that returns the same
-rows in the same order with the same float64 weights, bit for bit (tests/test_mask_parity.py measures that
-against output written by the TypeScript itself). Each rule below names the TS it mirrors.
+A port of the platform engine's `gridMask()` (@oceanmetrics/engine `packages/engine/src/mask.ts`, turf 7.4.0
+underneath) that returns the same rows in the same order with the same float64 weights, bit for bit
+(tests/test_mask_parity.py measures that against output written by the TypeScript itself). Each rule below names
+the TS it mirrors: `gridMask.ts` is that file under its first name (erddap-places `app/src/lib/gridMask.ts`, where
+the rule lived before the engine), and the line numbers are those of the engine's `mask.ts` at 0.1.4.
 
 The rule (README.md "The rule"): a cell belongs to a place by its CENTRE, and every cell the polygon touches
 gets a partial-area weight in (0, 1] = (geodesic area of the polygon clipped to the cell) / (geodesic area of
-the cell), both areas by turf's spherical ring-area formula on a sphere of radius 6,371,008.8 m.
+the cell), both areas by turf's spherical ring-area formula on a sphere of radius 6,371,008.8 m. The cells
+weighed are those whose centre is inside and every cell a ring passes through (`_crossed()`).
 """
 from __future__ import annotations
 
@@ -87,7 +90,7 @@ def axis_edges(v) -> list[float]:
 
 class _Axis:
   """gridMask.ts `prepAxis()` (lines 49-58): ascending values, lower/upper edges, the spacing when uniform."""
-  __slots__ = ("val", "lo", "hi", "uniform", "min", "max", "n")
+  __slots__ = ("val", "lo", "hi", "uniform", "min", "max", "n", "np_lo", "np_hi")
 
   def __init__(self, v):
     v = [float(x) for x in v]
@@ -95,6 +98,7 @@ class _Axis:
     self.val = v[::-1] if desc else v
     e = axis_edges(self.val)
     self.lo, self.hi = e[:-1], e[1:]
+    self.np_lo, self.np_hi = np.asarray(self.lo, dtype=np.float64), np.asarray(self.hi, dtype=np.float64)
     val = self.val
     uniform = val[1] - val[0] if len(val) > 1 else 0.0
     for i in range(2, len(val)):
@@ -138,6 +142,23 @@ class _Axis:
     if x < self.min:
       return -1
     return self.cell_index(x)
+
+  # the same three lookups over an array of x, elementwise (the same IEEE operations in the same order, so the same
+  # index for every x; tests/test_mask.py holds them to the scalar ones)
+  def cell_indices(self, x: np.ndarray) -> np.ndarray:
+    """cell_index() of every x within [min, max]; an x outside gets an index, which the two callers replace."""
+    if self.uniform:
+      return np.clip(np.floor((x - self.min) / self.uniform), 0, self.n - 1).astype(np.int64)
+    # the binary search of cellIndex(): the smallest m with x <= hi[m]
+    return np.minimum(np.searchsorted(self.np_hi, x, side="left"), self.n - 1)
+
+  def lower_indices(self, x: np.ndarray) -> np.ndarray:
+    """lower_index() of every x."""
+    return np.where(x <= self.min, 0, np.where(x > self.max, self.n, self.cell_indices(x)))
+
+  def upper_indices(self, x: np.ndarray) -> np.ndarray:
+    """upper_index() of every x."""
+    return np.where(x >= self.max, self.n - 1, np.where(x < self.min, -1, self.cell_indices(x)))
 
 
 # ── polygon parts (gridMask.ts polygonParts) ──────────────────────────────────
@@ -450,24 +471,93 @@ def clip_polygon(rings, b) -> list:
   return out
 
 
-# ── partial-cell weights (gridMask.ts cellWeights, lines 219-265) ─────────────
+# ── the cells a ring passes through (mask.ts crossed, lines 257-270) ──────────
+def _unit(t: np.ndarray) -> np.ndarray:
+  """crossed() `unit`: `t < 0 ? 0 : t > 1 ? 1 : t`, elementwise."""
+  return np.where(t < 0, 0.0, np.where(t > 1, 1.0, t))
+
+
+def _runs(first: np.ndarray, count: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+  """the integers of every run `first[k], first[k] + 1, ... first[k] + count[k] - 1` (a count of 0 is an empty
+  run), one after the other: (the k of each, the integer)."""
+  k = np.repeat(np.arange(len(count)), count)
+  start = np.cumsum(count) - count
+  return k, first[k] + (np.arange(len(k)) - start[k])
+
+
+# the entries _crossed() holds at once: an outline of millions of vertices, or of long edges on a fine grid, is
+# taken in slices of about this many (a few tens of MB), not in arrays of its whole size
+_CROSSED_BATCH = 250_000
+
+
+def _batches(count: np.ndarray, budget: int):
+  """slices [a, b) of `count`, in order and without a gap, each summing to at most `budget` (a count above the
+  budget is a slice of its own); one slice when the whole fits."""
+  n = len(count)
+  if not n:
+    return
+  cum = np.cumsum(count)
+  if cum[-1] <= budget:
+    yield 0, n
+    return
+  a = 0
+  while a < n:
+    b = max(a + 1, int(np.searchsorted(cum, (cum[a - 1] if a else 0) + budget, side="right")))
+    yield a, b
+    a = b
+
+
+def _crossed(ps: list[_Part], ax: _Axis, ay: _Axis, into: np.ndarray) -> None:
+  """mask.ts `crossed()` for every segment of every ring of every part: the cells a segment passes through are set
+  in the bool grid `into` [i, j]. Column by column, the rows the segment spans inside that column (so a long
+  diagonal edge adds the cells along it, not the whole box around it). Per segment (xa, ya) -> (xb, yb), the TS:
+
+      i0 = max(0, lowerIndex(ax, min(xa, xb))); i1 = min(nx - 1, upperIndex(ax, max(xa, xb)))
+      for i in i0 .. i1:
+        y0 = ya, y1 = yb
+        if xa != xb:
+          y0 = ya + unit((ax.lo[i] - xa) / (xb - xa)) * (yb - ya)
+          y1 = ya + unit((ax.hi[i] - xa) / (xb - xa)) * (yb - ya)
+        j0 = max(0, lowerIndex(ay, min(y0, y1))); j1 = min(ny - 1, upperIndex(ay, max(y0, y1)))
+        for j in j0 .. j1: add (i, j)
+
+  Here the two loops are numpy arrays, one entry per (segment, column) and then one per (segment, column, row): the
+  same expressions on the same doubles, elementwise, so the same cells; the union does not depend on the order of
+  the segments, nor on the slices they are taken in (`_CROSSED_BATCH`). Most segments of a real outline stay
+  inside one cell and cost one entry. tests/test_mask.py holds this to the loop above, written out."""
+  rings = [r for p in ps for r in p.np_rings if len(r) > 1]
+  if not rings:
+    return
+  seg_xa, seg_ya = np.concatenate([r[:-1, 0] for r in rings]), np.concatenate([r[:-1, 1] for r in rings])
+  seg_xb, seg_yb = np.concatenate([r[1:, 0] for r in rings]), np.concatenate([r[1:, 1] for r in rings])
+  seg_i0 = np.maximum(0, ax.lower_indices(np.minimum(seg_xa, seg_xb)))
+  seg_i1 = np.minimum(ax.n - 1, ax.upper_indices(np.maximum(seg_xa, seg_xb)))
+  n_cols = np.maximum(seg_i1 - seg_i0 + 1, 0)
+  for a, b in _batches(n_cols, _CROSSED_BATCH):
+    seg, i = _runs(seg_i0[a:b], n_cols[a:b])  # one entry per column of every segment
+    xa, ya, xb, yb = seg_xa[a:b][seg], seg_ya[a:b][seg], seg_xb[a:b][seg], seg_yb[a:b][seg]
+    sloped = xa != xb
+    with np.errstate(divide="ignore", invalid="ignore"):  # a vertical segment divides by 0 here, and is not read
+      y0 = np.where(sloped, ya + _unit((ax.np_lo[i] - xa) / (xb - xa)) * (yb - ya), ya)
+      y1 = np.where(sloped, ya + _unit((ax.np_hi[i] - xa) / (xb - xa)) * (yb - ya), yb)
+    j0 = np.maximum(0, ay.lower_indices(np.minimum(y0, y1)))
+    j1 = np.minimum(ay.n - 1, ay.upper_indices(np.maximum(y0, y1)))
+    n_rows = np.maximum(j1 - j0 + 1, 0)
+    for c, d in _batches(n_rows, _CROSSED_BATCH):
+      col, j = _runs(j0[c:d], n_rows[c:d])  # one entry per row of every column of every segment
+      into[i[c:d][col], j] = True
+
+
+# ── partial-cell weights (mask.ts cellWeights, lines 273-316) ─────────────────
 def _cell_weights(ps: list[_Part], inside: np.ndarray, ax: _Axis, ay: _Axis) -> dict[tuple[int, int], float]:
   sin = _make_sin()
   allg = inside.copy()
-  # also the 8-neighbours: cells whose centre is outside but whose square the polygon touches
-  for di in (-1, 0, 1):
-    for dj in (-1, 0, 1):
-      src = inside[max(0, -di):ax.n - max(0, di), max(0, -dj):ay.n - max(0, dj)]
-      allg[max(0, di):ax.n - max(0, -di), max(0, dj):ay.n - max(0, -dj)] |= src
-  # a polygon smaller than a cell can miss every centre: seed with the cells whose square overlaps a part bbox
-  if not inside.any():
-    lo_x, hi_x = np.asarray(ax.lo), np.asarray(ax.hi)
-    lo_y, hi_y = np.asarray(ay.lo), np.asarray(ay.hi)
-    for p in ps:
-      px0, py0, px1, py1 = p.bbox
-      okx = ~((hi_x < px0) | (lo_x > px1))
-      oky = ~((hi_y < py0) | (lo_y > py1))
-      allg |= np.outer(okx, oky)
+  # also every cell a part's boundary passes through: a cell that is partly inside holds a piece of the boundary.
+  # (until 0.6.8, the engine's 0.1.4, these were the 8-neighbours of the inside cells, so where an outline is
+  # narrower than a cell, a coastal strip, a cell with no such neighbour was left out with its share: three cells
+  # of 12 to 15 % of the Hawaiian Islands Humpback Whale sanctuary on the 5 km grid, found against exactextractr,
+  # tests/test_mask_crosscheck.py. a polygon smaller than a cell, which misses every centre, is the same case)
+  _crossed(ps, ax, ay, allg)
   w: dict[tuple[int, int], float] = {}
   # by grid row (j, then i), so a part's rings are reduced to the row's band once and to each cell from that
   jj, ii = np.nonzero(allg.T)
@@ -505,7 +595,7 @@ def _cell_weights(ps: list[_Part], inside: np.ndarray, ax: _Axis, ay: _Axis) -> 
 # ── gridMask ──────────────────────────────────────────────────────────────────
 def grid_mask(lobe: Any, lat_axis, lon_axis, *, lat_descending: bool | None = None, weights: bool = True,
               method: str = "auto") -> MaskTable:
-  """Grid cells of the (lon, lat) lattice covered by `lobe` (gridMask.ts `gridMask()`, lines 276-303).
+  """Grid cells of the (lon, lat) lattice covered by `lobe` (mask.ts `gridMask()`, lines 327-354).
 
   `lobe` is a `geom.Lobe`, a shapely (Multi)Polygon, a GeoJSON-like dict or WKB bytes, already split at +-180
   (`geom.place_lobes()`); `lat_axis` / `lon_axis` are the dataset's own axis values (cell centres, any monotonic
@@ -513,7 +603,7 @@ def grid_mask(lobe: Any, lat_axis, lon_axis, *, lat_descending: bool | None = No
   `lon, lat`). The rules, in the TS order:
 
   1. parts (`polygonParts()`, lines 84-109): each polygon of the lobe is a part, its bbox from the OUTER ring;
-     no part or an empty axis gives an empty mask (line 281).
+     no part or an empty axis gives an empty mask (lines 332-333).
   2. axes (`prepAxis()` 49-58, `axisEdges()` 29-38, `cellIndex()` 60-69, `lowerIndex()`/`upperIndex()` 71-80):
      a descending axis (`v[1] < v[0]`) is reversed; cell edges are the midpoints between neighbours with the
      ends extrapolated by half the end spacing, +-0.5 for a single value; an axis is uniform when every step is
@@ -522,29 +612,34 @@ def grid_mask(lobe: Any, lat_axis, lon_axis, *, lat_descending: bool | None = No
      the values, so this is a check and never a reorder of its own.
   3. candidates (`candidates()`, 118-133): the union over parts of the cells whose centre lies in the part's
      bbox (bounds inclusive); its size is `n_candidates`.
-  4. method (line 286-288): `auto` is `turf` when there are < 10,000 candidates and < 5,000 vertices (every
+  4. method (lines 337-339): `auto` is `turf` when there are < 10,000 candidates and < 5,000 vertices (every
      ring position, closing ones included), else `scan`. `turf` (`maskTurf()`, 136-148): turf
      `booleanPointInPolygon` per candidate centre after the part-bbox prefilter, the boundary counting as
      inside (point-in-polygon-hao with robust-predicates' exact `orient2d` sign). `scan` (`maskScan()`,
      151-176): per row, the x-crossings `ax + (y - ay) * (bx - ax) / (by - ay)` of every edge with
      `(ay > y) != (by > y)`, sorted, and the columns whose centre lies in each [x_k, x_k+1] filled. Both are
      exact and agree; `n_inside` is the count.
-  5. weights (`cellWeights()`, 219-265, when `weights`): the inside cells plus their 8-neighbours (222-229);
-     when no centre is inside, every cell whose square overlaps a part bbox (232-238); taken by row, then
-     column (240). Per cell the area is turf `area()` of the rectangle `[[x0,y0],[x1,y0],[x1,y1],[x0,y1],[x0,y0]]`
-     from the edges, the cell skipped unless > 0 (245-248); the part's rings (> 8 positions) are reduced to the
-     row band `[-inf, y0, inf, y1]` once per row (249-252, `reduceRings()` 194-216) and then to the cell
-     (257); the overlap is the sum over the parts whose bbox meets the cell of turf `area(bboxClip(rings,
-     cell))` (254-260); weight = min(overlap / area, 1), kept only when > 0 (261-262). turf `area()` is the
-     spherical ring area `sum((x[i+2] - x[i]) * sin(y[i+1])) * R^2 / 2`, R = 6,371,008.8 m, with V8's
-     `Math.sin` reproduced bit for bit (`_v8math.v8_sin`); `bboxClip()` is lineclip's Sutherland-Hodgman.
-     Without weights (line 299) every inside cell gets weight 1.
-  6. rows (293-300): `lon` / `lat` are the axis values themselves; rows sorted by lat, then lon, ascending.
+  5. weights (`cellWeights()`, 273-316, when `weights`): the inside cells plus every cell a ring of a part
+     passes through (281-283, `crossed()` 257-270: for each segment, column by column, the rows the segment
+     spans inside that column; holes are rings too); taken by row, then column (286). A cell that is partly
+     inside holds a piece of the boundary, so no partial cell is left out, however narrow the outline (until
+     0.6.8 these were the 8-neighbours of the inside cells, and the cells overlapping a part bbox when no centre
+     was inside). Per cell the area is turf `area()` of the rectangle `[[x0,y0],[x1,y0],[x1,y1],[x0,y1],[x0,y0]]`
+     from the edges, the cell skipped unless > 0 (293-295); the part's rings (> 8 positions) are reduced to the
+     row band `[-inf, y0, inf, y1]` once per row (296-299; `reduceBoxed()` 241-251, which is `reduceRings()`
+     210-216 less the holes whose own box misses the band) and then to the cell (306); the overlap is the sum
+     over the parts whose bbox meets the cell of turf `area(bboxClip(rings, cell))` (301-311); weight =
+     min(overlap / area, 1), kept only when > 0 (312-313). turf `area()` is the spherical ring area
+     `sum((x[i+2] - x[i]) * sin(y[i+1])) * R^2 / 2`, R = 6,371,008.8 m, with V8's `Math.sin` reproduced bit for
+     bit (`_v8math.v8_sin`); `bboxClip()` is lineclip's Sutherland-Hodgman.
+     Without weights (line 350) every inside cell gets weight 1.
+  6. rows (344-351): `lon` / `lat` are the axis values themselves; rows sorted by lat, then lon, ascending.
 
-  The port changes no number; three things only make it faster, each proved not to change a bit: the scan
-  crossings and the reduceRing out-codes are computed with numpy (same IEEE operations, same order), runs of
-  three or more same-side vertices are dropped before the reduceRing stack walk (the walk would pop them, see
-  `reduce_ring()`), and a ring whose bbox proves its clip empty is not clipped (`_clip_is_empty()`).
+  The port changes no number; four things only make it faster, each proved not to change a bit: the scan
+  crossings, the reduceRing out-codes and the cells a segment passes through are computed with numpy (same IEEE
+  operations, same order), runs of three or more same-side vertices are dropped before the reduceRing stack walk
+  (the walk would pop them, see `reduce_ring()`), and a ring whose bbox proves its clip empty is not clipped
+  (`_clip_is_empty()`; the engine's `reduceBoxed()` passes over such a hole by its box, to the same rings).
   """
   t0 = time.perf_counter()
   ps = [_Part(r) for r in parts_of(lobe)]

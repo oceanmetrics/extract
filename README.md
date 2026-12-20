@@ -13,16 +13,17 @@ one weighting rule, on the Mac mini runner and with the same SQL in the browser.
 
 ## The rule
 
-Cells are assigned to a place by their centre, with partial-area weights (erddap-places' `gridMask()`). Per place and
+Cells are assigned to a place by their centre, with partial-area weights (the engine's `gridMask()`). Per place and
 time step the engine returns: cells, weighted mean, unweighted mean, SD across cells, min, max, p10, p90 and the share
 of cells with data. The record is computed on the runner and the preview in the browser from the same SQL over the
 same mask; a parity test asserts identical numbers.
 
 ## Mask and statistics
 
-`om_extract.geom`, `om_extract.mask` and `om_extract.stats` are a port of erddap-places' mask (`app/src/lib/gridMask.ts`,
-`wkb.ts`, `gazetteer.ts` `placeLobes()`, on turf 7.4.0) and its SQL, so the runner computes the numbers the browser
-shows, bit for bit.
+`om_extract.geom`, `om_extract.mask` and `om_extract.stats` are a port of the browser engine's mask (`@oceanmetrics/engine`:
+`packages/engine/src/mask.ts`, `wkb.ts` and `lobes.ts` `placeLobes()` of oceanmetrics/platform, on turf 7.4.0; they were
+erddap-places' `app/src/lib/gridMask.ts`, `wkb.ts` and `gazetteer.ts` before they moved there) and its SQL, so the
+runner computes the numbers the browser shows, bit for bit.
 
 ```python
 from om_extract.geom import place_lobes
@@ -42,9 +43,13 @@ The rules, each mirroring a TS line (the docstrings name them):
 - **Cells by centre** (`grid_mask()`): a cell is inside when its centre is (boundary included); cell edges are the
   midpoints between axis values, the ends extrapolated; `auto` uses point-in-polygon below 10,000 candidates and
   5,000 vertices, the scanline fill above; both give the same cells.
-- **Partial-area weights**: every inside cell and its 8 neighbours (or, for a place smaller than a cell, every cell
-  its bbox overlaps) get weight = min(area of the polygon clipped to the cell / area of the cell, 1), kept when > 0.
-  Areas are turf's spherical ring area (R = 6,371,008.8 m), not planar degrees.
+- **Partial-area weights**: every inside cell and every cell the outline passes through (each segment of each ring,
+  holes included: column by column, the rows the segment spans inside that column) get weight = min(area of the
+  polygon clipped to the cell / area of the cell, 1), kept when > 0. Areas are turf's spherical ring area
+  (R = 6,371,008.8 m), not planar degrees. A cell that is partly inside holds a piece of the outline, so none is left
+  out, however narrow the place. (Until 0.6.8 the partial cells were the 8 neighbours of the inside cells, which left
+  out a partly covered cell with no such neighbour: three cells of 12 to 15 % of the Humpback Whale sanctuary on the
+  0.05 deg grid.)
 - **Rows**: `lon`, `lat` are the axis values, sorted by lat then lon; `MaskTable.to_arrow()` is the `mask` table
   (`latitude`, `longitude`, `weight`) the SQL joins on.
 - **Statistics** (`stats()`): `om_extract/sql/stats_daily.sql`, `stats_categorical.sql` and `last_step.sql` are
@@ -53,7 +58,7 @@ The rules, each mirroring a TS line (the docstrings name them):
   weight) / sum(weight)`; `n`, `mean`, `sd`, `min`, `max`, `p10`, `p90` are over the cells with data, unweighted;
   `weight_sum = sum(weight)`. The slab joins the mask on `ROUND(x, 3)`.
 
-**Parity is exact.** `tests/fixtures/mask/make_expected.mjs` imports erddap-places' own TypeScript and writes the
+**Parity is exact.** `tests/fixtures/mask/make_expected.mjs` imports the engine's own TypeScript and writes the
 expected rows; `tests/test_mask_parity.py` asserts the same rows in the same order with `weight` equal by `==`.
 
 | Fixture | Lobes | Rows (inside, method) |
@@ -62,7 +67,7 @@ expected rows; `tests/test_mask_parity.py` asserts the same rows in the same ord
 | `cinms_crw005_turf` (point-in-polygon forced) | 1 | 215 (152, turf) |
 | `cinms_crw005_centres` (no weights) | 1 | 152 (152, scan) |
 | `fknms_crw005` | 1 | 462 (352, scan) |
-| `hihwnms_crw005` / `hihwnms_cmems083` (1/12 deg, non-uniform 5-decimal axis) | 1 | 230 (124) / 109 (50), scan |
+| `hihwnms_crw005` / `hihwnms_cmems083` (1/12 deg, non-uniform 5-decimal axis) | 1 | 233 (124) / 111 (50), scan |
 | `pmnm_crw005` | W + E | 51,247 (50,725, scan) + 3,859 (3,755, turf) |
 | `pmnm_cmems083` | W + E | 18,655 (18,270, scan) + 1,376 (1,312, turf) |
 | `square_deg1`, `square_am_deg1` (synthetic, 1 deg; the second cut at +-180) | 1 / W + E | 6 / 4 + 4 |
@@ -71,17 +76,25 @@ expected rows; `tests/test_mask_parity.py` asserts the same rows in the same ord
 Exactness needs V8's `Math.sin`, not the platform's: V8 runs fdlibm compiled with fused multiply-adds on arm64,
 which differs from libm in the last bit for about 3.6% of latitudes. `om_extract/_v8math.py` ports it (with
 `math.fma`, or an exact integer fallback on Python 3.12) and matches node on every value tested. The fixtures come
-from node 26 on arm64, the Mac mini runner's architecture; a browser on x86-64 computes `Math.sin` without the fused
-multiply-adds and can differ from both in the last bit of a weight (about 1e-16 relative). The FKNMS mask (13 parts,
-39,645 vertices) builds in about 0.5 s (0.24 s in node); a test holds it under 2 s.
+from node 24 on arm64, the Mac mini runner's architecture (node 26 on arm64 wrote the same numbers); a browser on
+x86-64 computes `Math.sin` without the fused multiply-adds and can differ from both in the last bit of a weight (about
+1e-16 relative). The FKNMS mask (13 parts, 39,645 vertices) builds in about 0.5 s (0.24 s in node); a test holds it
+under 2 s.
+
+**The mask is also checked against R.** `tests/test_mask_crosscheck.py` compares `grid_mask()` with
+`exactextractr::exact_extract()`'s `coverage_fraction` for the Florida Keys, Channel Islands and Humpback Whale
+outlines on the 0.05 deg grid (`tests/fixtures/crosscheck/exactextract.json`, a copy of the engine's fixture, built in
+oceanmetrics/platform by `packages/engine/fixtures/crosscheck/build_exactextract.R`): the same cells, each weight
+within 1e-3 and the sum within 2e-5 (relative). exactextractr shares no code with the mask and measures a cell's share
+in the plane of longitude and latitude, the mask on the sphere, which is the difference that remains (at most 8e-5 on
+one cell).
 
 Regenerate the fixtures after a change to the TypeScript (a test compares their recorded source hashes with a
-sibling erddap-places checkout):
+platform checkout: `$OM_PLATFORM_DIR`, else the sibling `../platform`), from this repository, with `npm ci` run in the
+platform checkout:
 
 ```sh
-cd ../erddap-places/app
-npx tsx ../../extract/tests/fixtures/mask/make_expected.mjs --lib src/lib --geojson src/lib/__fixtures__ \
-  --out ../../extract/tests/fixtures/mask
+npx tsx tests/fixtures/mask/make_expected.mjs --engine ../platform/packages/engine --out tests/fixtures/mask
 ```
 
 The place polygons in the fixtures are NOAA national marine sanctuary boundaries (public), stored as WKB.

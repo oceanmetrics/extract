@@ -1,3 +1,32 @@
+# om-extract 0.6.8 (2026-12-20)
+
+- The mask no longer leaves out partial cells of a narrow outline. `grid_mask()` weighs every cell a ring of the place
+  passes through, where it weighed the 8 neighbours of the cells whose centre is inside (and, when no centre was
+  inside, the cells a part's bbox overlaps). Where an outline is narrower than a grid cell (a coastal strip), a partly
+  covered cell with no such neighbour was left out with its share. What changes for a user: the statistics of such a
+  place gain the cells that were missing. Nothing else changes: no cell that was in a mask has another weight, the
+  cells whose centre is inside are the same, and a place that gains no cell has the same rows, bit for bit.
+- Measured on the parity fixtures: the Hawaiian Islands Humpback Whale sanctuary gains 3 cells on the 0.05 deg grid
+  (230 to 233 rows; 15, 14 and 12 % of a cell; the sum of the weights 122.457 to 122.866) and 2 on the 1/12 deg grid (109
+  to 111 rows; 28 and 29 %; 43.666 to 44.232). Florida Keys, Channel Islands and Papahānaumokuākea gain none on the
+  grids they are tested on.
+- A unit whose mask gains cells has another mask key, so its chunk store starts over (`chunks.mask_key()`), and where
+  a gained cell has data its statistics differ from a file published by an earlier version (`n`, `mean_wt`,
+  `weight_sum` and the columns over the cells). The parity criterion does not allow that, so `om-extract compare`
+  fails for such a unit until its record is recomputed. A unit whose mask is unchanged keeps its key and its chunks.
+- It is the engine's fix of 0.1.4 (`@oceanmetrics/engine`, `mask.ts` `crossed()`), ported operation for operation, and
+  the engine is now what the port is held to: `tests/fixtures/mask/make_expected.mjs --engine <platform>/packages/engine`
+  writes the parity fixtures from the engine's own `mask.ts`, `wkb.ts` and `lobes.ts` (erddap-places' files before;
+  `--lib` still reads that layout). Regenerated from engine 0.1.3, the old rule, all 15 cases are the rows the
+  erddap-places fixtures held; from 0.1.4 the two Humpback Whale cases gain their cells and the other 13 are unchanged.
+- Tests: the regression case of the engine (a block with an arm a fifth of a cell high through four more cells, both
+  methods); `tests/test_mask_crosscheck.py`, the mask against R's `exactextractr` coverage fractions for three
+  sanctuary outlines (each weight within 1e-3, the sum within 2e-5; `tests/fixtures/crosscheck/`, a copy of the
+  engine's fixture); the cells a segment passes through, computed with arrays, held to the TypeScript loop written
+  out. The stale-fixture test reads a platform checkout (`$OM_PLATFORM_DIR`, else the sibling `../platform`). A checkout
+  whose engine is older than the one the fixtures were written from is skipped, not failed: it is the checkout that
+  is behind.
+
 # om-extract 0.6.7 (2026-12-19)
 
 - One sanctuary collection. The gazetteer's sanctuaries are `noaa_sanctuaries` (the 18 sites of NOAA's Office of
