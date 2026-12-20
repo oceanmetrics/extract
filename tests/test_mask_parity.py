@@ -87,6 +87,19 @@ def test_the_fixtures_name_one_engine():
   assert sorted(json.loads(srcs.pop())) == ["engine", "lobes.ts placeLobes()", "mask.ts", "turf", "wkb.ts"]
 
 
+def _older(a: str | None, b: str | None) -> bool:
+  """whether version `a` is older than `b` ("0.1.3" < "0.1.4"); False when either is not three numbers."""
+  try:
+    return tuple(int(x) for x in str(a).split(".")) < tuple(int(x) for x in str(b).split("."))
+  except ValueError:
+    return False
+
+
+def test_an_older_checkout_is_told_from_a_newer_one():
+  assert _older("0.1.3", "0.1.4") and _older("0.1.9", "0.1.10") and _older("0.1.4", "0.2.0")
+  assert not _older("0.1.4", "0.1.4") and not _older("0.1.5", "0.1.4") and not _older(None, "0.1.4")
+
+
 @pytest.mark.skipif(not (ENGINE_SRC / "mask.ts").is_file(), reason=f"no platform checkout at {PLATFORM}")
 def test_fixtures_are_from_the_current_typescript():
   # a change to the TS rule makes the fixtures stale: regenerate them (make_expected.mjs) and port the change
@@ -96,6 +109,11 @@ def test_fixtures_are_from_the_current_typescript():
   now = {"mask.ts": _sha((ENGINE_SRC / "mask.ts").read_text()), "wkb.ts": _sha((ENGINE_SRC / "wkb.ts").read_text()),
          "lobes.ts placeLobes()": _sha(lobe_src)}
   version = json.loads((ENGINE_SRC.parent / "package.json").read_text())["version"]
+  # a checkout older than the engine the fixtures were written from cannot say they are stale: it is the checkout
+  # that is behind (CI checks out the platform's default branch, which holds a new engine only once it is merged)
+  written = {load(name)["sources"].get("engine") for name in CASES}
+  if all(_older(version, w) for w in written):
+    pytest.skip(f"the checkout at {PLATFORM} holds engine {version}, older than the fixtures' {sorted(written)}")
   for name in CASES:
     src = load(name)["sources"]
     assert {k: src.get(k) for k in now} == now, (

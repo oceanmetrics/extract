@@ -23,7 +23,9 @@
   methods); `tests/test_mask_crosscheck.py`, the mask against R's `exactextractr` coverage fractions for three
   sanctuary outlines (each weight within 1e-3, the sum within 2e-5; `tests/fixtures/crosscheck/`, a copy of the
   engine's fixture); the cells a segment passes through, computed with arrays, held to the TypeScript loop written
-  out. The stale-fixture test reads a platform checkout (`$OM_PLATFORM_DIR`, else the sibling `../platform`).
+  out. The stale-fixture test reads a platform checkout (`$OM_PLATFORM_DIR`, else the sibling `../platform`). A checkout
+  whose engine is older than the one the fixtures were written from is skipped, not failed: it is the checkout that
+  is behind.
 
 # om-extract 0.6.7 (2026-12-19)
 
