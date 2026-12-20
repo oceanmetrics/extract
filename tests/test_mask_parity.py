@@ -1,14 +1,16 @@
-"""Parity of om_extract.mask with erddap-places' gridMask.ts, measured on output the TypeScript wrote itself.
+"""Parity of om_extract.mask with the platform engine's mask.ts, measured on output the TypeScript wrote itself.
 
-tests/fixtures/mask/make_expected.mjs imports erddap-places' own gridMask.ts / wkb.ts / gazetteer.ts and, per
-case, writes the place as WKB (`<place>.wkb.gz`) and `<case>.json.gz`: the lobes placeLobes() made, the axes
-used per lobe and the gridMask() rows. Here the same WKB goes through `geom.place_lobes()` and
+tests/fixtures/mask/make_expected.mjs imports the engine's own mask.ts / wkb.ts / lobes.ts (@oceanmetrics/engine,
+`packages/engine/src` of oceanmetrics/platform; erddap-places' gridMask.ts / wkb.ts / gazetteer.ts until
+2026-12-20) and, per case, writes the place as WKB (`<place>.wkb.gz`) and `<case>.json.gz`: the lobes placeLobes()
+made, the axes used per lobe and the gridMask() rows. Here the same WKB goes through `geom.place_lobes()` and
 `mask.grid_mask()` with the same axes, and every row must be equal: same lobes, same rows in the same order,
 same counts and method, and `weight` equal with `==` (bit for bit, no tolerance).
 
-The fixtures were generated with node 26.10 on arm64 (the Mac mini runner's architecture), where V8's
-Math.sin is fdlibm with fused multiply-adds; om_extract reproduces that exactly on every platform (see
-_v8math.py), so these pass on x86 CI too. Regenerate with the command in make_expected.mjs.
+The fixtures were generated with node 24.9 on arm64 (the Mac mini runner's architecture; node 26.10 on arm64
+wrote the same numbers before), where V8's Math.sin is fdlibm with fused multiply-adds; om_extract reproduces
+that exactly on every platform (see _v8math.py), so these pass on x86 CI too. Regenerate with the command in
+make_expected.mjs.
 """
 import gzip
 import hashlib
@@ -24,7 +26,9 @@ from om_extract.mask import grid_mask
 
 FIX = Path(__file__).parent / "fixtures" / "mask"
 CASES = sorted(p.name[:-len(".json.gz")] for p in FIX.glob("*.json.gz") if p.name != "v8_sin.json.gz")
-SIBLING = Path(os.environ.get("OM_ERDDAP_PLACES_DIR", Path(__file__).resolve().parents[2] / "erddap-places"))
+# a checkout of oceanmetrics/platform: $OM_PLATFORM_DIR, else the sibling of this repo (as CI checks it out)
+PLATFORM = Path(os.environ.get("OM_PLATFORM_DIR", Path(__file__).resolve().parents[2] / "platform"))
+ENGINE_SRC = PLATFORM / "packages" / "engine" / "src"
 
 
 def load(name: str) -> dict:
@@ -76,16 +80,24 @@ def _sha(text: str) -> str:
   return hashlib.sha256(text.encode()).hexdigest()
 
 
-@pytest.mark.skipif(not (SIBLING / "app" / "src" / "lib" / "gridMask.ts").is_file(),
-                    reason=f"no erddap-places checkout at {SIBLING}")
+def test_the_fixtures_name_one_engine():
+  # every case was written in one run of make_expected.mjs from the engine's sources (not erddap-places')
+  srcs = {json.dumps(load(name)["sources"], sort_keys=True) for name in CASES}
+  assert len(srcs) == 1
+  assert sorted(json.loads(srcs.pop())) == ["engine", "lobes.ts placeLobes()", "mask.ts", "turf", "wkb.ts"]
+
+
+@pytest.mark.skipif(not (ENGINE_SRC / "mask.ts").is_file(), reason=f"no platform checkout at {PLATFORM}")
 def test_fixtures_are_from_the_current_typescript():
   # a change to the TS rule makes the fixtures stale: regenerate them (make_expected.mjs) and port the change
-  lib = SIBLING / "app" / "src" / "lib"
-  gaz = (lib / "gazetteer.ts").read_text()
-  a = gaz.index("export function placeLobes(")
-  lobe_src = gaz[a:gaz.index("\n}\n", a) + 3]
-  now = {"gridMask.ts": _sha((lib / "gridMask.ts").read_text()), "wkb.ts": _sha((lib / "wkb.ts").read_text()),
-         "gazetteer.ts placeLobes()": _sha(lobe_src)}
+  lobes = (ENGINE_SRC / "lobes.ts").read_text()
+  a = lobes.index("export function placeLobes(")
+  lobe_src = lobes[a:lobes.index("\n}\n", a) + 3]
+  now = {"mask.ts": _sha((ENGINE_SRC / "mask.ts").read_text()), "wkb.ts": _sha((ENGINE_SRC / "wkb.ts").read_text()),
+         "lobes.ts placeLobes()": _sha(lobe_src)}
+  version = json.loads((ENGINE_SRC.parent / "package.json").read_text())["version"]
   for name in CASES:
     src = load(name)["sources"]
-    assert {k: src[k] for k in now} == now, f"{name}: erddap-places changed since the fixture was written"
+    assert {k: src.get(k) for k in now} == now, (
+      f"{name}: written from engine {src.get('engine')}, and the mask sources of the checkout at {PLATFORM} "
+      f"(engine {version}) are others: regenerate the fixtures and port the change, or update the checkout")

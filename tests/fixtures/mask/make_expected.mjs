@@ -1,18 +1,30 @@
 // make_expected.mjs: the parity fixtures for om_extract.mask, written BY THE TYPESCRIPT ITSELF.
 //
-// it imports erddap-places' own gridMask.ts / wkb.ts / gazetteer.ts, so what the python port is
-// compared with is what the browser and the precompute compute, not a re-derivation. per case it
+// it imports the platform engine's own mask.ts / wkb.ts / lobes.ts (@oceanmetrics/engine, `packages/engine/src` of
+// oceanmetrics/platform), so what the python port is compared with is what the browser computes, not a
+// re-derivation. per case it
 //   1. encodes the place polygon as WKB (little-endian ISO MULTIPOLYGON, as places.parquet stores it)
 //      and writes <place>.wkb.gz,
-//   2. decodes that WKB with wkb.ts wkbToGeoJSON() and splits it with gazetteer.ts placeLobes(),
+//   2. decodes that WKB with wkb.ts wkbToGeoJSON() and splits it with lobes.ts placeLobes(),
 //   3. builds the ERDDAP axis vectors for each lobe's bbox (padded one cell, clamped to the grid) and
 //      runs gridMask(lobe.geojson, lon, lat, opts),
 //   4. writes <case>.json.gz: the lobes (id, bbox, n_parts), the axes used and the mask rows.
 //
-// run from erddap-places/app, where tsx and the turf deps are installed:
+// run from extract, with a checkout of oceanmetrics/platform beside it that has had `npm ci` (the turf deps are
+// resolved from the engine's sources; tsx comes with npx):
+//   npx tsx tests/fixtures/mask/make_expected.mjs --engine ../platform/packages/engine --out tests/fixtures/mask \
+//     [--case cinms_crw005_desc ...]
+// `--engine <dir>` reads <dir>/src/{mask,wkb,lobes}.ts and the outlines of <dir>/fixtures (`--geojson` names another
+// folder). the engine has no plainPlace(): that was erddap-places' unwrap of a Svelte proxy, a plain copy, and the
+// place made here is plain already.
+//
+// the rule lived in erddap-places (app/src/lib gridMask.ts / wkb.ts / gazetteer.ts) before it moved to the engine,
+// and the fixtures were first written from there. `--lib <dir>` still reads that layout, the old rule included
+// (the partial cells among the 8 neighbours of the inside cells; the engine weighs every cell an outline passes
+// through since 0.1.4), which is what proves a new import path: it must write the same rows.
 //   cd ../erddap-places/app
 //   npx tsx ../../extract/tests/fixtures/mask/make_expected.mjs \
-//     --lib src/lib --geojson src/lib/__fixtures__ --out ../../extract/tests/fixtures/mask [--case cinms_crw005_desc ...]
+//     --lib src/lib --geojson src/lib/__fixtures__ --out <a scratch folder>
 // numbers are only comparable on the CPU that ran this (see the README "Mask and statistics": V8's
 // Math.sin is fdlibm compiled with fused multiply-add on arm64).
 import fs from 'node:fs'
@@ -27,13 +39,19 @@ import { createRequire } from 'node:module'
 const argv = process.argv.slice(2)
 const opt = (k, d) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i + 1] : d }
 const only = argv.flatMap((a, i) => (a === '--case' ? [argv[i + 1]] : []))
-const LIB = path.resolve(opt('lib', 'src/lib'))
-const GJ  = path.resolve(opt('geojson', path.join(LIB, '__fixtures__')))
+const ENGINE = opt('engine', null)   // packages/engine of a platform checkout; else --lib, erddap-places' app/src/lib
+const LIB = path.resolve(ENGINE ? path.join(ENGINE, 'src') : opt('lib', 'src/lib'))
+const GJ  = path.resolve(opt('geojson', ENGINE ? path.join(ENGINE, 'fixtures') : path.join(LIB, '__fixtures__')))
 const OUT = path.resolve(opt('out', '.'))
+// the three sources of the mask, by layout: the file of gridMask(), of wkbToGeoJSON() and of placeLobes()
+const SRC = ENGINE ? { mask: 'mask.ts', wkb: 'wkb.ts', lobes: 'lobes.ts' } : { mask: 'gridMask.ts', wkb: 'wkb.ts', lobes: 'gazetteer.ts' }
 
-const { gridMask, polygonParts } = await import(pathToFileURL(path.join(LIB, 'gridMask.ts')).href)
-const { wkbToGeoJSON }           = await import(pathToFileURL(path.join(LIB, 'wkb.ts')).href)
-const { placeLobes, plainPlace } = await import(pathToFileURL(path.join(LIB, 'gazetteer.ts')).href)
+const { gridMask, polygonParts } = await import(pathToFileURL(path.join(LIB, SRC.mask)).href)
+const { wkbToGeoJSON }           = await import(pathToFileURL(path.join(LIB, SRC.wkb)).href)
+const lobesModule                = await import(pathToFileURL(path.join(LIB, SRC.lobes)).href)
+const placeLobes = lobesModule.placeLobes
+// erddap-places' plain copy of a place (out of a Svelte proxy); the engine has none and needs none
+const plainPlace = lobesModule.plainPlace ?? ((p) => p)
 
 // ── grids: cell centres at origin + k*res, k in [0, n) ─────────────────────────
 const GRIDS = {
@@ -112,16 +130,18 @@ const geometryOf = (place) => {
 }
 
 // what the fixtures were generated from: tests/test_mask_parity.py compares these with the sibling
-// erddap-places checkout (when present) so a change to the TypeScript rule shows up as a stale fixture
+// platform checkout (when present) so a change to the TypeScript rule shows up as a stale fixture
 const sha = (s) => createHash('sha256').update(s).digest('hex')
-const gazSrc = fs.readFileSync(path.join(LIB, 'gazetteer.ts'), 'utf8')
+const gazSrc = fs.readFileSync(path.join(LIB, SRC.lobes), 'utf8')
 const lobeSrc = gazSrc.slice(gazSrc.indexOf('export function placeLobes('), gazSrc.indexOf('\n}\n', gazSrc.indexOf('export function placeLobes(')) + 3)
-const turfVersion = createRequire(path.join(LIB, 'gridMask.ts'))('@turf/area/package.json').version
+const turfVersion = createRequire(path.join(LIB, SRC.mask))('@turf/area/package.json').version
 const SOURCES = {
-  'gridMask.ts': sha(fs.readFileSync(path.join(LIB, 'gridMask.ts'), 'utf8')),
-  'wkb.ts'     : sha(fs.readFileSync(path.join(LIB, 'wkb.ts'), 'utf8')),
-  'gazetteer.ts placeLobes()': sha(lobeSrc),
+  [SRC.mask]: sha(fs.readFileSync(path.join(LIB, SRC.mask), 'utf8')),
+  [SRC.wkb] : sha(fs.readFileSync(path.join(LIB, SRC.wkb), 'utf8')),
+  [`${SRC.lobes} placeLobes()`]: sha(lobeSrc),
   turf: turfVersion,
+  // the engine's own version, when the sources are the engine's
+  ...(ENGINE ? { engine: JSON.parse(fs.readFileSync(path.join(path.resolve(ENGINE), 'package.json'), 'utf8')).version } : {}),
 }
 
 fs.mkdirSync(OUT, { recursive: true })
