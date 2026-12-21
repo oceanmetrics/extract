@@ -259,7 +259,10 @@ this holds; an unlisted one keeps its verdict.
 - The schema, the ids and the dates are the same, no class is lost, and the engine's file has one row per key. A class may
   be new on a date both files have: a gained cell can be the only one of its class. A date may be new when the gained
   cells alone hold it, no more than `cells_new - cells_old` cells and `weight_sum_new - weight_sum_old` weight: a gained
-  cell can be the only one with data on a day (0.6.10; Coral Reef Watch's 1996-04-03 in five sanctuaries).
+  cell can be the only one with data on a day (0.6.10). A date may also be new when the unit's line names it in the
+  optional last column `dates_filled` (comma separated `yyyy-mm-dd`, 0.6.11): a day the published file lacks inside its
+  window and the server serves since, so the fresh chunks of a new mask have it (Coral Reef Watch's 1996-04-03). It
+  still fits the listed mask.
 - On every date `n` grows by 0 to `cells_new - cells_old` and the weight by 0 to `weight_sum_new - weight_sum_old`, within
   the listed totals, and a date with data in every cell has the listed weight sum (1e-9 relative). The columns are `n`
   and `weight_sum`; for a categorical variable `n` and `weight`, summed over the classes of the date.
