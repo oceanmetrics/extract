@@ -1,3 +1,11 @@
+# om-extract 0.6.10 (2026-12-21)
+
+- `parity.mask_change()`: a date only the engine's file has is part of the listed change when the gained cells alone can
+  hold it (no more than the listed cells gained and their weight). With the old mask five sanctuaries had no data on Coral
+  Reef Watch's 1996-04-03 and their gained cells have some, so the list refused all ten of their listed units for
+  "1 date(s) added" (the Dashboards' daily run of 2026-12-21). A new date with more cells or weight is still refused.
+  Regression test.
+
 # om-extract 0.6.9 (2026-12-20)
 
 - `om-extract compare --accept-mask LIST` (`parity.gate(accept=, mask_cells=)`, `parity.compare_files(accept=)`,
