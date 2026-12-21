@@ -22,7 +22,7 @@ import math
 import shutil
 import struct
 import time as _time
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -196,23 +196,35 @@ def split_newer(engine: pa.Table, ref: pa.Table) -> tuple[pa.Table, pa.Table, An
 # who measured the change lists the unit with its cells and weight sum before and after, and `gate()` lets that one step
 # through: `mask_change()` says what the files must show. the list is used only where the criterion fails.
 ACCEPT_COLUMNS = ("dataset", "variable", "place", "cells_old", "cells_new", "weight_sum_old", "weight_sum_new")
+# an optional last column (0.6.11): the days the published file lacks inside its window and the engine now has, because
+# the server serves them since (Coral Reef Watch's 1996-04-03), comma separated; the unit's new file may add those days
+ACCEPT_FILLED = "dates_filled"
 ID_COLUMNS = ("dataset_id", "variable", "place_id")
 
 
 def read_accept_list(path: str | Path) -> dict[str, dict]:
   """The accept list, a TSV with the header `ACCEPT_COLUMNS` (`#` lines are comments), as
-  `{"<dataset>/<variable>/<place>": {"cells_old", "cells_new", "weight_sum_old", "weight_sum_new"}}`. ValueError on
-  another header, a malformed line, a unit listed twice, or a line that does not gain cells and weight: the list accepts
-  nothing but a mask that gained cells."""
+  `{"<dataset>/<variable>/<place>": {"cells_old", "cells_new", "weight_sum_old", "weight_sum_new"}}`, with
+  `"dates_filled"` (a set of dates) when the header ends with `ACCEPT_FILLED`. ValueError on another header, a malformed
+  line, a unit listed twice, or a line that does not gain cells and weight: the list accepts nothing but a mask that
+  gained cells, and the days its line names."""
   lines = [(i, ln.split("\t")) for i, ln in enumerate(Path(path).read_text().splitlines(), 1)
            if ln.strip() and not ln.startswith("#")]
-  if not lines or tuple(lines[0][1]) != ACCEPT_COLUMNS:
-    raise ValueError(f"{path}: the header is not {', '.join(ACCEPT_COLUMNS)} (tab separated)")
+  head = tuple(lines[0][1]) if lines else ()
+  if head not in (ACCEPT_COLUMNS, (*ACCEPT_COLUMNS, ACCEPT_FILLED)):
+    raise ValueError(f"{path}: the header is not {', '.join(ACCEPT_COLUMNS)}[, {ACCEPT_FILLED}] (tab separated)")
+  filled = len(head) > len(ACCEPT_COLUMNS)
   out: dict[str, dict] = {}
   for i, f in lines[1:]:
     try:
-      ds, var, place, c0, c1, w0, w1 = f
+      if filled and len(f) == len(ACCEPT_COLUMNS):
+        f = [*f, ""]                    # no day filled on this line
+      ds, var, place, c0, c1, w0, w1, *rest = f
+      if len(rest) != int(filled):
+        raise ValueError(f"expected {len(head)} values, got {len(f)}")
       e = {"cells_old": int(c0), "cells_new": int(c1), "weight_sum_old": float(w0), "weight_sum_new": float(w1)}
+      if filled:
+        e["dates_filled"] = {date.fromisoformat(d.strip()) for d in rest[0].split(",") if d.strip()}
     except ValueError as err:
       raise ValueError(f"{path}, line {i}: {err}") from None
     unit = f"{ds}/{var}/{place}"
@@ -239,9 +251,9 @@ def mask_change(engine: pa.Table, ref: pa.Table, entry: dict, mask_cells: tuple[
     cells with data, and a cell on land never has any. It is also why a line works once: the file it lets through has
     `cells_new` cells, so the next comparison is not from `cells_old`;
   - the same schema and ids, the same dates, no class lost, one row per key. A class may be new on a date both have (the
-    gained cells can hold the only cell of a class), and a date may be new when it fits in the gained cells: no more than
-    the listed cells gained and their weight (the gained cells can hold the only data of a day: Coral Reef Watch's
-    1996-04-03 in five sanctuaries, 0.6.10);
+    gained cells can hold the only cell of a class). A date may be new when it fits in the gained cells (no more than
+    the listed cells gained and their weight: they can hold the only data of a day, 0.6.10) or when the line names it in
+    `dates_filled` (a day the published file lacks and the server serves since, 0.6.11);
   - no date has more cells (`n`; categorical: its sum over the classes) or more weight (`weight_sum`; `weight`) than its
     listed mask, and a date with data in every cell has the listed weight sum (`SUM_REL`);
   - every date gains between none and all of the listed cells and of their weight;
@@ -279,7 +291,8 @@ def mask_change(engine: pa.Table, ref: pa.Table, entry: dict, mask_cells: tuple[
   tol = SUM_REL * entry["weight_sum_new"]
   gain_n, gain_w = entry["cells_new"] - entry["cells_old"], entry["weight_sum_new"] - entry["weight_sum_old"]
   # a date only the engine has is the mask's when the gained cells alone can hold it
-  added = sum(not (tn[d][0] <= gain_n and tn[d][1] <= gain_w + tol) for d in dates_new - dates_old)
+  filled = entry.get("dates_filled") or set()
+  added = sum(not (d in filled or (tn[d][0] <= gain_n and tn[d][1] <= gain_w + tol)) for d in dates_new - dates_old)
   for what, n in (("date(s) lost", len(dates_old - dates_new)), ("date(s) added", added),
                   ("class(es) lost on a date", sum(k not in new and k[0] in dates_new for k in old))):
     if n:

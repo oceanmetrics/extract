@@ -1,3 +1,12 @@
+# om-extract 0.6.11 (2026-12-21)
+
+- The accept list may end with a column `dates_filled` (`parity.ACCEPT_FILLED`): the days the published file lacks inside
+  its window that the unit's new file may add. Coral Reef Watch's 1996-04-03 is missing from published files whose
+  chunks were fetched before the ERDDAP served it; a listed unit's new mask fetches fresh chunks that have it, with more
+  cells than the mask gained, so 0.6.10's rule does not cover it and the list refused all ten listed `dhw_5km` units
+  (the Dashboards' daily run 50854571956). A day not named is still refused; a named day still fits the listed mask. A
+  list without the column reads as before. Tests for the reader and the rule.
+
 # om-extract 0.6.10 (2026-12-21)
 
 - `parity.mask_change()`: a date only the engine's file has is part of the listed change when the gained cells alone can

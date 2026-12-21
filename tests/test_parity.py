@@ -382,6 +382,33 @@ def test_accept_a_date_the_gained_cells_alone_hold_is_added():
   assert refusal(accepted(after(n=(2, 4, 2), w=(1.2, 2.9, 1.5), **new), old)) == ["1 date(s) added"]
 
 
+def test_accept_a_day_the_line_names_in_dates_filled_is_added():
+  # regression (dashboards daily run 50854571956): the published files lack Coral Reef Watch's 1996-04-03, which the
+  # ERDDAP serves since; a listed unit's fresh chunks have it with every cell, more than its gained cells
+  dates = [dt.date(1996, 4, 3), D[0], D[1]]
+  old = before(dates=dates).slice(1)
+  new = after(n=(5, 4, 2), w=(3.6, 2.9, 1.5), dates=dates, lo=(0.5, 2.0, 3.0), hi=(5.0, 6.5, 7.0), mean=(2.9, 4.1, 5.0))
+  assert refusal(accepted(new, old)) == ["1 date(s) added"]
+  named = {"ds/v/ONMS:X": {**ACCEPT["ds/v/ONMS:X"], "dates_filled": {dt.date(1996, 4, 3)}}}
+  assert accepted(new, old, accept=named)["pass"]
+  other = {"ds/v/ONMS:X": {**ACCEPT["ds/v/ONMS:X"], "dates_filled": {dt.date(1996, 4, 4)}}}
+  assert refusal(accepted(new, old, accept=other)) == ["1 date(s) added"]
+  # the day still fits the listed mask: no more than cells_new cells and weight_sum_new
+  assert refusal(accepted(after(n=(7, 4, 2), w=(3.6, 2.9, 1.5), dates=dates, lo=(0.5, 2.0, 3.0), hi=(5.0, 6.5, 7.0),
+                                mean=(2.9, 4.1, 5.0)), old, accept=named)) == ["1 new date(s) do not fit the listed 6 cells of weight 4"]
+
+
+def test_read_accept_list_reads_dates_filled_when_the_header_has_it(tmp_path):
+  f = tmp_path / "list.tsv"
+  f.write_text(f"{HEAD.rstrip()}\tdates_filled\nds\tv\tONMS:X\t4\t6\t3.0\t4.0\t1996-04-03,1996-04-05\nds\tv\tONMS:Y\t4\t6\t3.0\t4.0\n")
+  got = read_accept_list(f)
+  assert got["ds/v/ONMS:X"]["dates_filled"] == {dt.date(1996, 4, 3), dt.date(1996, 4, 5)}
+  assert got["ds/v/ONMS:Y"]["dates_filled"] == set()
+  f.write_text(f"{HEAD.rstrip()}\tdates_filled\nds\tv\tONMS:X\t4\t6\t3.0\t4.0\t1996-04-31\n")
+  with pytest.raises(ValueError, match="line 2"):
+    read_accept_list(f)
+
+
 def test_accept_one_row_per_key_and_the_same_schema():
   twice = pa.concat_tables([after(), after().slice(0, 1)])
   assert refusal(accepted(twice, before())) == ["1 key(s) more than once in the engine's file"]
