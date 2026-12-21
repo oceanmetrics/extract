@@ -369,6 +369,19 @@ def test_accept_no_date_is_lost_or_added():
   assert refusal(accepted(after(), middle)) == ["1 date(s) added"]
 
 
+def test_accept_a_date_the_gained_cells_alone_hold_is_added():
+  # regression (dashboards daily run 50848753957): with the old mask a sanctuary had no data on Coral Reef Watch's
+  # 1996-04-03, its gained cells have some, and the list refused all ten of its listed units for "1 date(s) added"
+  dates = [dt.date(1996, 4, 3), D[0], D[1]]
+  old = before(dates=dates).slice(1)               # the published file has no row on the first day
+  new = dict(dates=dates, lo=(0.5, 2.0, 3.0), hi=(5.0, 6.5, 7.0), mean=(2.9, 4.1, 5.0))
+  assert accepted(after(n=(2, 4, 2), w=(1.0, 2.9, 1.5), **new), old)["pass"]       # both gained cells, on that day only
+  assert accepted(after(n=(1, 4, 2), w=(0.4, 2.9, 1.5), **new), old)["pass"]       # one of them
+  # more cells or weight on it than the mask gained is a day the published file lacked for another reason
+  assert refusal(accepted(after(n=(3, 4, 2), w=(1.0, 2.9, 1.5), **new), old)) == ["1 date(s) added"]
+  assert refusal(accepted(after(n=(2, 4, 2), w=(1.2, 2.9, 1.5), **new), old)) == ["1 date(s) added"]
+
+
 def test_accept_one_row_per_key_and_the_same_schema():
   twice = pa.concat_tables([after(), after().slice(0, 1)])
   assert refusal(accepted(twice, before())) == ["1 key(s) more than once in the engine's file"]

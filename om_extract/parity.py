@@ -239,7 +239,9 @@ def mask_change(engine: pa.Table, ref: pa.Table, entry: dict, mask_cells: tuple[
     cells with data, and a cell on land never has any. It is also why a line works once: the file it lets through has
     `cells_new` cells, so the next comparison is not from `cells_old`;
   - the same schema and ids, the same dates, no class lost, one row per key. A class may be new on a date both have (the
-    gained cells can hold the only cell of a class);
+    gained cells can hold the only cell of a class), and a date may be new when it fits in the gained cells: no more than
+    the listed cells gained and their weight (the gained cells can hold the only data of a day: Coral Reef Watch's
+    1996-04-03 in five sanctuaries, 0.6.10);
   - no date has more cells (`n`; categorical: its sum over the classes) or more weight (`weight_sum`; `weight`) than its
     listed mask, and a date with data in every cell has the listed weight sum (`SUM_REL`);
   - every date gains between none and all of the listed cells and of their weight;
@@ -265,10 +267,6 @@ def mask_change(engine: pa.Table, ref: pa.Table, entry: dict, mask_cells: tuple[
   # the first row of a key the published file has twice, as compare_rows() pairs them
   new, old = ({k: v[0] for k, v in _group(t.to_pylist(), tuple(rows["keys"])).items()} for t in (engine, ref))
   dates_new, dates_old = {k[0] for k in new}, {k[0] for k in old}
-  for what, n in (("date(s) lost", len(dates_old - dates_new)), ("date(s) added", len(dates_new - dates_old)),
-                  ("class(es) lost on a date", sum(k not in new and k[0] in dates_new for k in old))):
-    if n:
-      why.append(f"{n} {what}")
 
   def totals(t):
     out: dict[Any, list] = {}
@@ -279,12 +277,18 @@ def mask_change(engine: pa.Table, ref: pa.Table, entry: dict, mask_cells: tuple[
 
   tn, to = totals(new), totals(old)
   tol = SUM_REL * entry["weight_sum_new"]
+  gain_n, gain_w = entry["cells_new"] - entry["cells_old"], entry["weight_sum_new"] - entry["weight_sum_old"]
+  # a date only the engine has is the mask's when the gained cells alone can hold it
+  added = sum(not (tn[d][0] <= gain_n and tn[d][1] <= gain_w + tol) for d in dates_new - dates_old)
+  for what, n in (("date(s) lost", len(dates_old - dates_new)), ("date(s) added", added),
+                  ("class(es) lost on a date", sum(k not in new and k[0] in dates_new for k in old))):
+    if n:
+      why.append(f"{n} {what}")
   for who, tot, cells, wsum in (("published", to, entry["cells_old"], entry["weight_sum_old"]),
                                 ("new", tn, entry["cells_new"], entry["weight_sum_new"])):
     bad = sum(n > cells or w > wsum + tol or (n == cells and w < wsum - tol) for n, w in tot.values())
     if bad:
       why.append(f"{bad} {who} date(s) do not fit the listed {cells} cells of weight {wsum:.6g}")
-  gain_n, gain_w = entry["cells_new"] - entry["cells_old"], entry["weight_sum_new"] - entry["weight_sum_old"]
   both = dates_new & dates_old
   bad = sum(not (0 <= tn[d][0] - to[d][0] <= gain_n and -tol <= tn[d][1] - to[d][1] <= gain_w + tol) for d in both)
   if bad:
