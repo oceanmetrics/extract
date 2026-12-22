@@ -55,7 +55,8 @@ def run(collection: str | Path | None, place_id: str, geometry: str | Path | Non
         t1: str | None, out: str | Path, *, stat: str = "mean_wt", coll: str | None = None,
         slab_dir: str | Path | None = None, fetch: Fetch | None = None, chunks: str | Path | None = None,
         stats_dir: str | Path | None = None, base: str | Path | None = None, internal: str | Path | None = None,
-        place_name: str | None = None, log: Any = None, cmems: str | None = None, today: Any = None) -> dict:
+        place_name: str | None = None, log: Any = None, cmems: str | None = None, today: Any = None,
+        refetch: tuple[str, ...] = ()) -> dict:
   """Extract and write the stats table, its provenance and the values file
   `<out>/values/indicator=<id>/coll=<slug>/data.parquet`. Raises `contract.ContractError` when the rows or the written
   file break the contract.
@@ -69,6 +70,7 @@ def run(collection: str | Path | None, place_id: str, geometry: str | Path | Non
   `<dataset>/<variable>/<place>.parquet`, `.provenance.json`, `items/<id>.json`) instead of `<out>/stats.parquet` and
   `<out>/provenance.json`. `cmems` (a Copernicus Marine dataset id, in place of `collection`) runs the chunked engine
   over its ARCO store (`engine_arco.extract_arco()`; `chunks` required, `fetch` the store's, `today` the run day).
+  `refetch` (days, with `chunks`) fetches again the chunks that hold them (`engine.extract_chunked(refetch=)`).
   Returns `{"stats", "provenance", "values", "rows", "indicator", "coll", "item"}`."""
   from om_extract.places import default_coll
   if slab_dir is not None:
@@ -104,7 +106,7 @@ def run(collection: str | Path | None, place_id: str, geometry: str | Path | Non
   if cmems is None:
     # the collection itself is read from its path or URL (never from the slab directory)
     x = replace(extract(doc, place_id, geom, var, t0, t1, fetch=fetch, coll=coll, chunks=chunks,
-                        stats_path=stats_path if chunks is not None else None, log=log),
+                        stats_path=stats_path if chunks is not None else None, log=log, refetch=refetch),
                 collection_href=str(collection))
   item = None
   if stats_dir is not None:

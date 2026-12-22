@@ -267,6 +267,41 @@ def test_split_newer_cuts_at_the_published_last_date():
   assert last == dt.date(2026, 1, 2) and win.num_rows == 2 and newer["date"].to_pylist() == D5[2:]
 
 
+def test_gate_a_named_day_the_published_file_lacks_is_filled_and_listed():
+  # Coral Reef Watch's 1996-04-03: a day the server came to serve after the published file was made; a fresh fetch adds
+  # it inside the published window (0.7.1, --allow-filled)
+  g = gate(s5(), s5(dates=[D5[0], D5[1], D5[3], D5[4]]), allow_newer=True, filled=["2026-01-03"])
+  assert g["pass"] and g["filled_dates"] == ["2026-01-03"] and g["reasons"] == []
+  assert g["rows_verdict"] == "exact; 1 filled date(s) the published file lacks (2026-01-03)"
+
+
+def test_gate_a_day_not_named_still_fails_and_a_named_day_the_published_file_has_is_compared():
+  g = gate(s5(), s5(dates=[D5[0], D5[1], D5[3], D5[4]]), allow_newer=True, filled=["2026-01-02"])
+  assert not g["pass"] and g["filled_dates"] == []
+  assert g["reasons"] == ["1 key(s) only in the engine's file (first ['2026-01-03'])"]
+  g = gate(s5(mx=(11.0, 21.0, 31.5, 41.0, 51.0)), s5(), allow_newer=True, filled=["2026-01-03"])
+  assert not g["pass"] and g["filled_dates"] == [] and g["reasons"][0].startswith("max not exact")
+
+
+def test_gate_a_filled_day_with_newer_days_lists_both():
+  g = gate(s5(), s5(dates=[D5[0], D5[1], D5[3]]), allow_newer=True, filled=["2026-01-03"])
+  assert g["pass"] and g["filled_dates"] == ["2026-01-03"] and g["newer_dates"] == ["2026-01-05"]
+
+
+def test_compare_cli_allow_filled(tmp_path, capsys):
+  pq.write_table(s5(dates=[D5[0], D5[1], D5[3], D5[4]]), tmp_path / "ref.parquet")
+  pq.write_table(s5(), tmp_path / "eng.parquet")
+  args = ["compare", str(tmp_path / "eng.parquet"), str(tmp_path / "ref.parquet"), "--allow-newer"]
+  assert main(args) == 1
+  capsys.readouterr()
+  assert main(args + ["--allow-filled", "2026-01-03,1996-04-03", "--json", str(tmp_path / "c.json")]) == 0
+  out = capsys.readouterr().out
+  assert "filled: 1 date(s) the published file lacks, named by --allow-filled (2026-01-03)" in out
+  assert "verdict: PASS -> exact; 1 filled date(s) the published file lacks (2026-01-03)" in out
+  assert json.loads((tmp_path / "c.json").read_text())["filled_dates"] == ["2026-01-03"]
+  assert main(args + ["--allow-filled", "3 April 1996"]) == 2
+
+
 def test_compare_cli_allow_newer_and_first_publish(tmp_path, capsys):
   pq.write_table(s5(dates=D5[:3]), tmp_path / "ref.parquet")
   pq.write_table(s5(), tmp_path / "eng.parquet")

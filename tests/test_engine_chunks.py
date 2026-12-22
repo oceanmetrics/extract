@@ -51,6 +51,21 @@ def test_the_first_run_fetches_every_chunk_and_the_next_only_the_new_last_chunk(
   assert len({r["date"] for r in rows}) == 107
 
 
+def test_refetch_fetches_again_the_chunk_that_holds_a_named_day_and_no_other(tmp_path):
+  # a day the server came to serve after its chunk was fetched (Coral Reef Watch's 1996-04-03): `refetch` (0.7.1)
+  erd = FakeErddap(end="2026-04-10T12:00:00Z")
+  x = run(tmp_path, erd)
+  erd2 = FakeErddap(end="2026-04-10T12:00:00Z")
+  logs = []
+  x2 = run(tmp_path, erd2, refetch=["2026-02-10"], log=logs.append)
+  assert erd2.slabs == ["2026-01-01..2026-03-31"]
+  assert x2.rows == x.rows == 100 and x2.stats.to_pylist() == x.stats.to_pylist()
+  assert any("2026-01-01_2026-03-31.parquet: fetched again (it holds 2026-02-10)" in s for s in logs)
+  erd3 = FakeErddap(end="2026-04-10T12:00:00Z")
+  run(tmp_path, erd3, refetch=["1996-04-03"])                    # a day no chunk holds: nothing is fetched again
+  assert erd3.slabs == []
+
+
 def test_a_stopped_place_keeps_its_finished_chunks_and_the_next_run_fetches_the_rest(tmp_path):
   erd = FakeErddap(end="2026-07-31T12:00:00Z")
   n = [0]

@@ -23,7 +23,7 @@ import os
 import re
 import threading
 import time as _time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -158,7 +158,7 @@ def extract(collection: dict | str | Path, place_id: str, geometry_wkb: Any, var
             categorical: bool | None = None, chunks: str | Path | None = None, stats_path: str | Path | None = None,
             existing: list[str] | None = None, sleep: Callable[[float], None] = _time.sleep,
             log: Callable[[str], None] | None = None, threads: int | None = 1,
-            should_stop: Callable[[], bool] | None = None) -> Extraction:
+            should_stop: Callable[[], bool] | None = None, refetch: Sequence[str] = ()) -> Extraction:
   """Summarise `var` of a layer over one place and `[t0, t1]` (days, `yyyy-mm-dd`) by the one rule.
 
   `collection` is the layer's STAC collection (a dict, or a path or URL `load_collection()` reads); `geometry_wkb`
@@ -187,7 +187,7 @@ def extract(collection: dict | str | Path, place_id: str, geometry_wkb: Any, var
   if chunks is not None:
     return extract_chunked(collection, place_id, geometry_wkb, var, chunks, t0=t0, t1=t1, fetch=fetch, coll=coll,
                            categorical=categorical, stats_path=stats_path, existing=existing, sleep=sleep, log=log,
-                           threads=threads, should_stop=should_stop)
+                           threads=threads, should_stop=should_stop, refetch=refetch)
   if t0 is None or t1 is None:
     raise ValueError("t0 and t1 are required without a chunk store (chunks=)")
   href = None
@@ -416,7 +416,7 @@ def extract_chunked(collection: dict | str | Path, place_id: str, geometry_wkb: 
                     categorical: bool | None = None, stats_path: str | Path | None = None,
                     existing: list[str] | None = None, sleep: Callable[[float], None] = _time.sleep,
                     log: Callable[[str], None] | None = None, threads: int | None = 1,
-                    should_stop: Callable[[], bool] | None = None) -> Extraction:
+                    should_stop: Callable[[], bool] | None = None, refetch: Sequence[str] = ()) -> Extraction:
   """precompute `computeOne()` (stats.ts:335-430) over the chunk store at `chunks`. The steps, each the TS's:
 
   1. the live extent (`live_extent()`, raising) and the window: `window(ext, 'all')`, or `[t0, t1]` when given;
@@ -439,7 +439,7 @@ def extract_chunked(collection: dict | str | Path, place_id: str, geometry_wkb: 
   import duckdb
   import pyarrow.parquet as pq
 
-  from om_extract.chunks import ChunkStore, chunk_name, mask_key, plan_chunks, window
+  from om_extract.chunks import ChunkStore, chunk_name, chunk_span, holding, mask_key, plan_chunks, window
 
   say = log or (lambda _: None)
   href = None
@@ -497,7 +497,13 @@ def extract_chunked(collection: dict | str | Path, place_id: str, geometry_wkb: 
   store = ChunkStore(chunks)
   d = store.dir_for(ds.dataset_id, var, place_id, key)
   d.mkdir(parents=True, exist_ok=True)
-  plan = plan_chunks(store.listing(d) if existing is None else existing, win, cd)
+  listing = list(store.listing(d) if existing is None else existing)
+  # `refetch`: the chunks that hold these days are fetched again (a day the server came to serve after they were fetched)
+  for f in holding(listing, refetch):
+    (d / f).unlink(missing_ok=True)
+    listing.remove(f)
+    say(f"    {f}: fetched again (it holds {', '.join(x for x in sorted(refetch) if chunk_span(f)[0] <= x <= chunk_span(f)[1])})")
+  plan = plan_chunks(listing, win, cd)
   for f in plan.drop:
     (d / f).unlink(missing_ok=True)
   slices = plan.slices

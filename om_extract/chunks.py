@@ -45,6 +45,18 @@ def chunk_span(name: str) -> tuple[str, str] | None:
   return (m.group(1), m.group(2)) if m else None
 
 
+def holding(names: Iterable[str], days: Iterable[str]) -> list[str]:
+  """The chunk files among `names` whose span holds one of `days` (yyyy-mm-dd), in the order given: the chunks a run
+  fetches again (`extract_chunked(refetch=)`), as for a day the server came to serve after the chunk was fetched."""
+  want = sorted({d[:10] for d in days})
+  out = []
+  for n in names:
+    sp = chunk_span(n)
+    if sp and any(sp[0] <= d <= sp[1] for d in want):
+      out.append(n)
+  return out
+
+
 def window(start: str, end: str | None, days: int | str = "all") -> tuple[str, str]:
   """The window of a run (`window(ext, days)`, stats.ts:117-123): `(day(start), day(end))` for `'all'`, else the last
   `days` days ending at the extent's end, never before its start. `start`/`end` are the live extent's instants."""

@@ -24,7 +24,7 @@ import struct
 import time as _time
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -323,7 +323,7 @@ def mask_change(engine: pa.Table, ref: pa.Table, entry: dict, mask_cells: tuple[
 
 
 def gate(engine: pa.Table, ref: pa.Table | None, allow_newer: bool = False, accept: dict[str, dict] | None = None,
-         mask_cells: tuple[int | None, int | None] = (None, None)) -> dict:
+         mask_cells: tuple[int | None, int | None] = (None, None), filled: Iterable[str] = ()) -> dict:
   """The publish gate over two stats tables: may the engine's table replace the published one?
 
   - no published table (`ref` None): the first publish, PASS;
@@ -331,6 +331,10 @@ def gate(engine: pa.Table, ref: pa.Table | None, allow_newer: bool = False, acce
     table's last date are set aside first (`split_newer()`) and listed as `newer_dates`, and the rest must meet the
     criterion, so a key only in the engine's table on or before that date (a middle day the published table lacks)
     still fails, and so does any key only in the published table (a day the engine lost).
+  - with `filled` (days, yyyy-mm-dd), the engine's rows of a named day the published table lacks are set aside too and
+    listed as `filled_dates`: a day the server came to serve after the published file was made (Coral Reef Watch's
+    1996-04-03), which a fresh fetch adds inside the published window. A day not named still fails as a key only in the
+    engine's table, and a named day the published table has is compared as any other.
   - with `accept` (`read_accept_list()`), a unit that fails passes all the same when it is listed and the two tables
     show the listed change of the mask and nothing else (`mask_change()`; `mask_cells` from the two provenances). A unit
     that passes the criterion or is not listed has the same verdict as without the list.
@@ -342,11 +346,20 @@ def gate(engine: pa.Table, ref: pa.Table | None, allow_newer: bool = False, acce
     v = {"pass": True, "reasons": [], "sums_max_rel": 0.0, "duplicate_keys_ref": 0}
     return {"pass": True, "reasons": [], "first_publish": True, "allow_newer": allow_newer, "ref_last": None,
             "newer_rows": 0, "newer_dates": [], "rows": None, "verdict": v, "accept": None,
-            "rows_verdict": f"first publish (no published file; the engine's {engine.num_rows} rows)"}
+            "rows_verdict": f"first publish (no published file; the engine's {engine.num_rows} rows)", "filled_dates": []}
   if allow_newer:
     win, newer, ref_last = split_newer(engine, ref)
   else:
     win, newer, ref_last = engine, engine.slice(0, 0), None
+  fd: list[str] = []
+  named = {str(d)[:10] for d in filled}
+  if named:
+    have = {str(d)[:10] for d in ref["date"].to_pylist()}
+    days = [str(d)[:10] for d in win["date"].to_pylist()]
+    out = [d in named and d not in have for d in days]
+    if any(out):
+      fd = sorted({d for d, o in zip(days, out) if o})
+      win = win.filter(pa.array([not o for o in out]))
   rows = compare_rows(win, ref)
   v = verdict(rows)
   nd = sorted({str(d) for d in newer["date"].to_pylist()}) if newer.num_rows else []
@@ -365,13 +378,15 @@ def gate(engine: pa.Table, ref: pa.Table | None, allow_newer: bool = False, acce
         v = {**v, "pass": True, "reasons": []}
         rv = (f"the mask change accepted by the list ({entry['cells_old']} -> {entry['cells_new']} cells, weight "
               f"{entry['weight_sum_old']:.6g} -> {entry['weight_sum_new']:.6g})")
+  if fd:
+    rv += f"; {len(fd)} filled date(s) the published file lacks ({', '.join(fd)}" + (")" if v["pass"] else ", set aside)")
   if nd:
     span = nd[0] if len(nd) == 1 else f"{nd[0]}..{nd[-1]}"
     rv += (f"; {len(nd)} newer date(s) after the published {ref_last} ({span}"
            + (", the engine caught up)" if v["pass"] else ", set aside)"))
   return {"pass": v["pass"], "reasons": v["reasons"], "first_publish": False, "allow_newer": allow_newer,
           "ref_last": None if ref_last is None else str(ref_last), "newer_rows": newer.num_rows, "newer_dates": nd,
-          "rows": rows, "verdict": v, "rows_verdict": rv, "accept": acc}
+          "rows": rows, "verdict": v, "rows_verdict": rv, "accept": acc, "filled_dates": fd}
 
 
 def provenance_mask_cells(parquet: str | Path) -> int | None:
@@ -383,7 +398,7 @@ def provenance_mask_cells(parquet: str | Path) -> int | None:
 
 
 def compare_files(engine_path: str | Path, ref_path: str | Path | None, allow_newer: bool = False,
-                  accept: dict[str, dict] | None = None) -> dict:
+                  accept: dict[str, dict] | None = None, filled: Iterable[str] = ()) -> dict:
   """Two stats files by the gate (`gate()`): `rows` (`compare_rows()`), `verdict` (`verdict()`), `rows_verdict`,
   `newer_dates` and `bytes` (`compare_bytes()` of the whole files). `ref_path` None is the first publish (no
   published file): PASS, no rows or bytes compared. With `accept` (`read_accept_list()`) the mask of each file is read
@@ -392,8 +407,8 @@ def compare_files(engine_path: str | Path, ref_path: str | Path | None, allow_ne
   if accept is not None and ref_path is not None:
     cells = (provenance_mask_cells(engine_path), provenance_mask_cells(ref_path))
   ref = None if ref_path is None else pq.read_table(ref_path)
-  g = gate(pq.read_table(engine_path), ref, allow_newer, accept, cells)
-  rows_exact = g["rows"]["exact"] and not g["newer_rows"] if g["rows"] else None
+  g = gate(pq.read_table(engine_path), ref, allow_newer, accept, cells, filled)
+  rows_exact = g["rows"]["exact"] and not g["newer_rows"] and not g["filled_dates"] if g["rows"] else None
   return {"engine": str(engine_path), "ref": None if ref_path is None else str(ref_path), **g,
           "bytes": None if ref_path is None else compare_bytes(engine_path, ref_path, rows_exact=rows_exact)}
 
@@ -417,6 +432,9 @@ def compare_text(res: dict) -> str:
     lines.append(f"window: the published file ends {res['ref_last']}; {res['newer_rows']} engine row(s) after it, "
                  f"{len(res['newer_dates'])} date(s) set aside" + (f" ({', '.join(res['newer_dates'][:EXAMPLES])}"
                  + (", ..." if len(res["newer_dates"]) > EXAMPLES else "") + ")" if res["newer_dates"] else ""))
+  if res.get("filled_dates"):
+    lines.append(f"filled: {len(res['filled_dates'])} date(s) the published file lacks, named by --allow-filled "
+                 f"({', '.join(res['filled_dates'])})")
   lines.append(f"rows: {r['rows_engine']} vs {r['rows_ref']}, {r['paired']} paired, keys only published "
                f"{r['keys_only_ref']}, only engine {r['keys_only_engine']}, duplicated keys published "
                f"{r['duplicate_keys_ref']}, engine {r['duplicate_keys_engine']}")
