@@ -44,10 +44,10 @@ PRODUCT_PAGE = "https://data.marine.copernicus.eu/product/{product}/description"
 # the products of the datasets this engine reads, by Copernicus Marine's dataset nomenclature
 # (cmems_mod_<area>_<type>[-<subset>]_<anfc|my>_<resolution>_<period>)
 PRODUCTS = (
-  (re.compile(r"^cmems_mod_glo_phy(-[a-z]+)?_anfc_"), "GLOBAL_ANALYSISFORECAST_PHY_001_024"),
-  (re.compile(r"^cmems_mod_glo_bgc(-[a-z]+)?_anfc_"), "GLOBAL_ANALYSISFORECAST_BGC_001_028"),
-  (re.compile(r"^cmems_mod_glo_phy(-[a-z]+)?_my_"), "GLOBAL_MULTIYEAR_PHY_001_030"),
-  (re.compile(r"^cmems_mod_glo_bgc(-[a-z]+)?_my_"), "GLOBAL_MULTIYEAR_BGC_001_029"),
+  (re.compile(r"^cmems_mod_glo_phy(-[a-z0-9]+)?_anfc_"), "GLOBAL_ANALYSISFORECAST_PHY_001_024"),
+  (re.compile(r"^cmems_mod_glo_bgc(-[a-z0-9]+)?_anfc_"), "GLOBAL_ANALYSISFORECAST_BGC_001_028"),
+  (re.compile(r"^cmems_mod_glo_phy(-[a-z0-9]+)?_my_"), "GLOBAL_MULTIYEAR_PHY_001_030"),
+  (re.compile(r"^cmems_mod_glo_bgc(-[a-z0-9]+)?_my_"), "GLOBAL_MULTIYEAR_BGC_001_029"),
 )
 _CMEMS = re.compile(r"^cmems_(mod|obs)[-_]")
 _TIME_UNITS = re.compile(r"^\s*(days|hours|minutes|seconds)\s+since\s+(\S+)(?:[ T](\S+))?\s*$")

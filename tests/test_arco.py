@@ -35,6 +35,7 @@ def rows(x):
 @pytest.mark.parametrize("ds,product", [
   ("cmems_mod_glo_bgc-car_anfc_0.25deg_P1M-m", "GLOBAL_ANALYSISFORECAST_BGC_001_028"),
   ("cmems_mod_glo_bgc-plankton_anfc_0.25deg_P1M-m", "GLOBAL_ANALYSISFORECAST_BGC_001_028"),
+  ("cmems_mod_glo_bgc-co2_anfc_0.25deg_P1M-m", "GLOBAL_ANALYSISFORECAST_BGC_001_028"),   # regression: a digit in the subset
   ("cmems_mod_glo_phy_anfc_0.083deg_P1D-m", "GLOBAL_ANALYSISFORECAST_PHY_001_024"),
   ("cmems_mod_glo_phy-so_anfc_0.083deg_P1M-m", "GLOBAL_ANALYSISFORECAST_PHY_001_024"),
   ("cmems_mod_glo_phy_my_0.083deg_P1M-m", "GLOBAL_MULTIYEAR_PHY_001_030"),
