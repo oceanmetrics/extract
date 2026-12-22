@@ -246,6 +246,13 @@ published file's last date (the engine caught up) are set aside and listed, and 
 key only in the engine's file on or before that date (a middle day) fails, and so does any key only in the published
 file. A published file with no rows has no last date: an engine row against it fails. `--first-publish` (no REF) passes.
 
+**A day the server came to serve later** (`--allow-filled DAYS`, 0.7.1): Coral Reef Watch's ERDDAP did not serve 3 April
+1996 when the published files of nine sanctuaries were made, and a fresh fetch adds it inside their window, which the
+criterion refuses as a middle day. The days named are set aside when the published file lacks them and listed
+(`filled_dates`; the verdict says `1 filled date(s) the published file lacks (1996-04-03)`); a day not named still fails,
+and a named day the published file has is compared as any other. `om-extract run --refetch DAYS` (with `--chunks`) fetches
+again the chunks that hold those days (`chunks.holding()`), so a unit whose chunks predate the day can add it.
+
 **The accept list** (`--accept-mask LIST`, `parity.mask_change()`) lets a reviewed change of the mask through, once. A new
 mask rule (0.6.8) changes every date of a place that gains cells, so the criterion refuses the unit. The list is a TSV,
 one unit a line: `dataset`, `variable`, `place`, `cells_old`, `cells_new`, `weight_sum_old`, `weight_sum_new` (the mask's

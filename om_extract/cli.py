@@ -1,6 +1,7 @@
 """Command line entry point (`om-extract`). It parses arguments and calls the functions in `om_extract/`; it holds no logic."""
 import argparse
 import json
+import re
 import os
 import sys
 from pathlib import Path
@@ -61,6 +62,9 @@ def _parser() -> argparse.ArgumentParser:
   rn.add_argument("--places-internal", help="the private copies of the reference collections "
                                             "(default $PLACES_INTERNAL, else ~/data/oceanmetrics/places-internal)")
   rn.add_argument("--chunks", help="the chunk store: run the chunked engine (live extent, only missing chunks fetched)")
+  rn.add_argument("--refetch", metavar="DAYS", default="",
+                  help="with --chunks: fetch again the chunks that hold these days (yyyy-mm-dd, comma-separated): a day "
+                       "the server came to serve after they were fetched")
   rn.add_argument("--stats-dir", help="write <stats-dir>/<dataset>/<variable>/<place>.parquet, .provenance.json and "
                                       "<stats-dir>/items/<id>.json (erddap-places' stats/ layout and STAC Item)")
   rn.add_argument("--max-values", type=int, help="--reader copernicus: refuse a job over this many grid values")
@@ -106,6 +110,10 @@ def _parser() -> argparse.ArgumentParser:
                        "weight_sum_old, weight_sum_new): used when the criterion fails, it passes a listed unit whose two "
                        "files show that change of the mask and nothing else; needs <file>.provenance.json beside each "
                        "parquet")
+  cp.add_argument("--allow-filled", metavar="DAYS", default="",
+                  help="days (yyyy-mm-dd, comma-separated) the published file may lack inside its window and the engine's "
+                       "file may add: set aside and listed, as for a day the server came to serve after the published "
+                       "file was made")
   cp.add_argument("--json", help="also write the comparison to this JSON file")
   sc = sub.add_parser("stats-collection", help="rebuild gazetteer/stats/collection.json and its thumbnail from the "
                                                 "published Items of a units list",
@@ -170,6 +178,15 @@ def _run_copernicus(args) -> dict:
   return res
 
 
+def _days(text: str) -> tuple[str, ...]:
+  """`--refetch` and `--allow-filled`: comma-separated days, each yyyy-mm-dd (ValueError for anything else)."""
+  out = tuple(d.strip() for d in (text or "").split(",") if d.strip())
+  for d in out:
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", d):
+      raise ValueError(f"{d!r} is not a day (yyyy-mm-dd)")
+  return out
+
+
 def main(argv: list[str] | None = None) -> int:
   """Run the command line; return the exit code (0 ok, 1 on any error)."""
   args = _parser().parse_args(argv)
@@ -194,7 +211,8 @@ def main(argv: list[str] | None = None) -> int:
         from om_extract.run import run
         res = run(args.collection, args.place, args.geometry, args.var, args.t0, args.t1, args.out, stat=args.stat,
                   coll=args.coll, slab_dir=args.slab_dir, chunks=args.chunks, stats_dir=args.stats_dir,
-                  base=args.base, internal=args.places_internal, log=print if args.chunks else None)
+                  base=args.base, internal=args.places_internal, log=print if args.chunks else None,
+                  refetch=_days(args.refetch))
     except ContractError as e:
       for line in e.errors:
         print(f"error: {line}", file=sys.stderr)
@@ -221,7 +239,12 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError) as e:
       print(f"error: {e}", file=sys.stderr)
       return 2
-    res = compare_files(args.engine, args.ref, allow_newer=args.allow_newer, accept=accept)
+    try:
+      filled = _days(args.allow_filled)
+    except ValueError as e:
+      print(f"error: {e}", file=sys.stderr)
+      return 2
+    res = compare_files(args.engine, args.ref, allow_newer=args.allow_newer, accept=accept, filled=filled)
     print(compare_text(res))
     if args.json:
       Path(args.json).write_text(json.dumps(res, indent=2, default=str) + "\n")

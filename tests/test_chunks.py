@@ -156,3 +156,11 @@ def test_the_listing_is_sorted_parquet_only(tmp_path):
     (tmp_path / n).write_bytes(b"")
   assert ChunkStore.listing(tmp_path) == ["a.parquet", "b.parquet"]
   assert ChunkStore.listing(tmp_path / "missing") == []
+
+
+def test_holding_names_the_chunks_whose_span_holds_a_day():
+  from om_extract.chunks import holding
+  names = ["1996-01-01_1996-03-31.parquet", "1996-04-01_1996-06-29.parquet", "notes.txt", "1996-06-30_1996-07-01.parquet"]
+  assert holding(names, ["1996-04-03"]) == ["1996-04-01_1996-06-29.parquet"]
+  assert holding(names, ["1996-03-31", "1996-07-01"]) == ["1996-01-01_1996-03-31.parquet", "1996-06-30_1996-07-01.parquet"]
+  assert holding(names, []) == [] and holding(names, ["2001-01-01"]) == []

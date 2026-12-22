@@ -1,3 +1,13 @@
+# om-extract 0.7.1 (2026-12-22)
+
+- `om-extract compare --allow-filled DAYS` (`parity.gate(filled=)`, `compare_files(filled=)`): the days named are set
+  aside when the published file lacks them and listed as `filled_dates`. Coral Reef Watch's ERDDAP did not serve 1996-04-03
+  when nine sanctuaries' published files were made; a fresh fetch adds it inside their window, which the criterion refuses
+  as a middle day, so a lost chunk store would have stopped those 18 series for good. A day not named still fails; a named
+  day the published file has is compared as any other.
+- `om-extract run --refetch DAYS` (`engine.extract_chunked(refetch=)`, `chunks.holding()`): with `--chunks`, the chunks that
+  hold those days are fetched again, so a unit whose chunks predate the day can add it. Tests for both.
+
 # om-extract 0.7.0 (2026-12-22)
 
 - **The statistics of a Copernicus Marine dataset come from Copernicus Marine's own ARCO store** (README "Readers:
