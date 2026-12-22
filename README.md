@@ -545,6 +545,41 @@ for the subset (`tests/fixtures_copernicus.py`, ported from indicators' fixture 
 Toolbox or a login; indicators keeps a test that the producer's output folder is byte for byte what it wrote before
 the move.
 
+## Readers: Copernicus Marine ARCO stores
+
+`om_extract/readers/arco.py` and `om_extract/engine_arco.py` compute the gazetteer statistics of a Copernicus Marine
+dataset with the chunked engine's rule, read from Copernicus Marine directly: its STAC
+(`https://stac.marine.copernicus.eu/metadata/<product>/product.stac.json`) and the dataset's ARCO Zarr store, anonymously
+over HTTPS. No login, no Toolbox and no ERDDAP stand between the store and the statistics.
+
+```sh
+uv run om-extract run --cmems cmems_mod_glo_bgc-car_anfc_0.25deg_P1M-m --var dissic --place ONMS:MBNMS \
+  --coll noaa_sanctuaries --chunks ~/.cache/oceanmetrics/chunks --stats-dir out/stats --out out/run
+```
+
+- **The dataset**: the product from the id (`product_of()`, `PRODUCTS`: the global analysis-forecast and multi-year
+  physics and biogeochemistry), the item of the newest version `<dataset>_<yyyymm>` among the product's item links, its
+  `geoChunked` asset (small in space, long in time: a place reads few chunks). Title, DOI, providers and licence come
+  from the product; units and names from the item's `cube:variables`.
+- **The store**: Zarr v2 with consolidated metadata, chunks decoded by numcodecs; a chunk the store does not hold (S3's
+  403 or 404) reads as fill. Values decode as xarray decodes them: `_FillValue` and `missing_value` to NaN, then scale
+  and offset, in float64. Time is CF (`hours since 1950-01-01`), to whole seconds, UTC; a month is stamped at its first
+  day.
+- **The level**: the surface, the `elevation` (or `depth`) value nearest 0 m (0.494 m in the global models).
+- **The record's end**: an analysis-forecast dataset (`_anfc_`) ends at the last step whose period ended at least
+  `STABLE_DAYS` (15) days before the run, which leaves out its ten forecast days and the two weeks its weekly analysis
+  still revises; a multi-year dataset ends at its last step.
+- **The rest is the chunked engine's**: lobes, the axis cells over each lobe's bbox plus one cell, the partial-area mask,
+  the chunk store (the chunk is the variable's time chunk in the store, in days), the slabs (`time, latitude,
+  longitude, <var>`, NaN left out) aggregated by the same templates, the stats file. The parity test
+  (`tests/test_arco.py`) serves one grid as a fake ERDDAP and as a Zarr store and gets the same mask and statistics.
+- **The files**: the stats layout of `--stats-dir` under the Copernicus Marine dataset id; the provenance's
+  `copernicus_marine` block (product, dataset, version, DOI, citation, STAC item, store, asset, level, record end, chunk
+  reads) in place of the griddap keys; the Item's `copernicus-marine:*` properties and a `related` link to the dataset's
+  STAC item; the values metric `copernicus:<dataset>:<variable>:mean` with the product cited.
+- **The client tag**: every request carries `x-cop-client=oceanmetrics-extract&x-cop-client-version=<version>`, as the
+  Toolbox tags its own, so Copernicus Marine can count these reads.
+
 ## Storage urls
 
 `om_extract.storage` is where the public bucket is read, the twin of `@oceanmetrics/catalog/storage` (same constants,

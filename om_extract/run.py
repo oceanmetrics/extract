@@ -51,11 +51,11 @@ def read_geometry(path: str | Path) -> Any:
   return data
 
 
-def run(collection: str | Path, place_id: str, geometry: str | Path | None, var: str, t0: str | None, t1: str | None,
-        out: str | Path, *, stat: str = "mean_wt", coll: str | None = None, slab_dir: str | Path | None = None,
-        fetch: Fetch | None = None, chunks: str | Path | None = None, stats_dir: str | Path | None = None,
-        base: str | Path | None = None, internal: str | Path | None = None, place_name: str | None = None,
-        log: Any = None) -> dict:
+def run(collection: str | Path | None, place_id: str, geometry: str | Path | None, var: str, t0: str | None,
+        t1: str | None, out: str | Path, *, stat: str = "mean_wt", coll: str | None = None,
+        slab_dir: str | Path | None = None, fetch: Fetch | None = None, chunks: str | Path | None = None,
+        stats_dir: str | Path | None = None, base: str | Path | None = None, internal: str | Path | None = None,
+        place_name: str | None = None, log: Any = None, cmems: str | None = None, today: Any = None) -> dict:
   """Extract and write the stats table, its provenance and the values file
   `<out>/values/indicator=<id>/coll=<slug>/data.parquet`. Raises `contract.ContractError` when the rows or the written
   file break the contract.
@@ -67,7 +67,9 @@ def run(collection: str | Path, place_id: str, geometry: str | Path | None, var:
   `chunks` runs the chunked engine (`engine.extract(..., chunks=)`: the live extent, the whole record unless `t0`/`t1`
   pin it, only missing chunks fetched). `stats_dir` writes erddap-places' `stats/` layout there (`stac.write_stats()`:
   `<dataset>/<variable>/<place>.parquet`, `.provenance.json`, `items/<id>.json`) instead of `<out>/stats.parquet` and
-  `<out>/provenance.json`. Returns `{"stats", "provenance", "values", "rows", "indicator", "coll", "item"}`."""
+  `<out>/provenance.json`. `cmems` (a Copernicus Marine dataset id, in place of `collection`) runs the chunked engine
+  over its ARCO store (`engine_arco.extract_arco()`; `chunks` required, `fetch` the store's, `today` the run day).
+  Returns `{"stats", "provenance", "values", "rows", "indicator", "coll", "item"}`."""
   from om_extract.places import default_coll
   if slab_dir is not None:
     fetch = slab_dir_fetch(slab_dir)
@@ -83,17 +85,27 @@ def run(collection: str | Path, place_id: str, geometry: str | Path | None, var:
   out = Path(out)
   out.mkdir(parents=True, exist_ok=True)
   stats_path = out / "stats.parquet"
-  if stats_dir is not None:
+  if cmems is not None:
+    if chunks is None:
+      raise ValueError("--cmems runs the chunked engine: --chunks is required")
+    from om_extract.engine_arco import extract_arco
+    from om_extract.stac import stats_rel
+    if stats_dir is not None:
+      stats_path = Path(stats_dir) / stats_rel(cmems, var, place_id)
+    x = extract_arco(cmems, place_id, geom, var, chunks, t0=t0, t1=t1, fetch=fetch, coll=coll, stats_path=stats_path,
+                     today=today, log=log)
+  elif stats_dir is not None:
     from om_extract.layers import dataset_of
     from om_extract.stac import stats_rel
     doc = load_collection(collection)
     stats_path = Path(stats_dir) / stats_rel(dataset_of(doc).dataset_id, var, place_id)
   else:
     doc = load_collection(collection)
-  # the collection itself is read from its path or URL (never from the slab directory)
-  x = replace(extract(doc, place_id, geom, var, t0, t1, fetch=fetch, coll=coll, chunks=chunks,
-                      stats_path=stats_path if chunks is not None else None, log=log),
-              collection_href=str(collection))
+  if cmems is None:
+    # the collection itself is read from its path or URL (never from the slab directory)
+    x = replace(extract(doc, place_id, geom, var, t0, t1, fetch=fetch, coll=coll, chunks=chunks,
+                        stats_path=stats_path if chunks is not None else None, log=log),
+                collection_href=str(collection))
   item = None
   if stats_dir is not None:
     from om_extract.stac import write_stats

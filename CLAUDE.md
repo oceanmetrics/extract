@@ -33,6 +33,13 @@ else the sibling checkout `../platform/packages/catalog/schemas`) and validates 
 Core logic lives in a documented, tested function in `om_extract/`. Notebooks and the CLI call it; they hold no logic
 of their own, so a test can assert what they run.
 
+## Copernicus Marine statistics
+
+The gazetteer statistics of a Copernicus Marine dataset are read from Copernicus Marine's own STAC and ARCO Zarr store
+(`readers/arco.py`, `engine_arco.py`, `om-extract run --cmems`), never through an ERDDAP: the ERDDAP path
+(`engine.extract_chunked()`) is for ERDDAP grids. Both share the rule, the mask, the chunk store and the SQL; a change to
+one of those is a change to both, and `tests/test_arco.py`'s parity test holds them together.
+
 ## The values contract
 
 `om_extract/contract.py` is the one writer and validator of values files (`write_values()`, `validate_rows()` ...,

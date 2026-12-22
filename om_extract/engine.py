@@ -119,6 +119,8 @@ class Extraction:
   rows: int | None = None
   bytes: int | None = None
   extent_end: str | None = None
+  # a Copernicus Marine ARCO run (`engine_arco.extract_arco()`): the dataset, store and reads its provenance names
+  arco: dict | None = None
 
 
 def _mask_lobe(lobe, ax, lon_range) -> pa.Table:
@@ -254,8 +256,12 @@ def stats_provenance(x: Extraction, *, rows: int | None = None, bytes_: int | No
   :413-426): place, dataset, variable, window, lobes, mask cells, axes, the requests (verbatim up to
   `GRIDDAP_URLS_MAX`, always as one template per lobe plus the chunk instants), rows, bytes, generated, the ERDDAP
   base and version (left out when the collection has none, as `JSON.stringify` drops an undefined key), and the SQL
-  rendered the TS way (`ts_sql()`). `griddap_chunks` are the chunk instants of a chunked run, else parsed from the URLs."""
+  rendered the TS way (`ts_sql()`). `griddap_chunks` are the chunk instants of a chunked run, else parsed from the URLs.
+  An ARCO run (`x.arco`) has no griddap keys: `engine_arco.arco_provenance()`."""
   from om_extract.contract import utc_now
+  if getattr(x, "arco", None) is not None:
+    from om_extract.engine_arco import arco_provenance
+    return arco_provenance(x, bytes_=bytes_, generated=generated)
   if x.chunks_at is not None:
     windows = [list(w) for w in x.chunks_at]
   else:

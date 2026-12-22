@@ -65,11 +65,16 @@ def native_grain(time_step: str | None, step_days: float | None = None) -> str:
 STAT_LABEL = {"mean_wt": "mean", "mean": "mean_unw"}
 
 
-def indicator_id(dataset_id: str, variable: str, stat: str, categorical: bool = False) -> str:
-  """`erddap:<dataset_id>:<variable>:<label>` with `mean_wt` labelled `mean` (the published id) and `mean` as
-  `mean_unw`; `...:share` for a categorical variable."""
+def indicator_id(dataset_id: str, variable: str, stat: str, categorical: bool = False, family: str = "erddap") -> str:
+  """`<family>:<dataset_id>:<variable>:<label>` with `mean_wt` labelled `mean` (the published id) and `mean` as
+  `mean_unw`; `...:share` for a categorical variable. The family is `erddap` for the gazetteer statistics of an ERDDAP
+  grid and `copernicus` for those of a Copernicus Marine ARCO store (`ARCO_FAMILY`)."""
   label = "share" if categorical else STAT_LABEL.get(stat, stat)
-  return f"erddap:{dataset_id}:{variable}:{label}"
+  return f"{family}:{dataset_id}:{variable}:{label}"
+
+
+# the metric family of the statistics read from a Copernicus Marine ARCO store (om_extract.engine_arco)
+ARCO_FAMILY = "copernicus"
 
 
 def _finite(v: Any) -> float | None:
@@ -100,7 +105,8 @@ def values_rows(extraction: Extraction, *, stat: str = "mean_wt", grain: str | N
   if not x.categorical and stat not in CONTINUOUS_STATS:
     raise ValueError(f"stat {stat!r} is not one of {list(CONTINUOUS_STATS)}")
   coll = x.coll or default_coll(x.place_id)
-  ind = indicator_id(x.dataset.dataset_id, x.variable, stat, x.categorical)
+  ind = indicator_id(x.dataset.dataset_id, x.variable, stat, x.categorical,
+                     family=ARCO_FAMILY if getattr(x, "arco", None) is not None else "erddap")
   if x.categorical:
     unit = "1"
   else:
@@ -137,7 +143,7 @@ def provenance_dataset(c: dict) -> dict:
   def rel(name: str) -> str | None:
     return next((lk["href"] for lk in links if lk.get("rel") == name and lk.get("href")), None)
   return {
-    "id": c["erddap:dataset_id"], "title": c.get("title") or c["id"],
+    "id": c.get("erddap:dataset_id") or c["id"], "title": c.get("title") or c["id"],
     "via": rel("via") or rel("about") or rel("license"),
     "providers": [{k: p[k] for k in ("name", "roles", "url") if k in p}
                   for p in c.get("providers") or [] if p.get("name")],
@@ -159,6 +165,8 @@ def source_version(c: dict) -> str | None:
   parts = []
   if c.get("erddap:version"):
     parts.append(f"ERDDAP {c['erddap:version']}")
+  if c.get("copernicus-marine:version"):
+    parts.append(f"Copernicus Marine {c.get('copernicus-marine:product')} {c['id']}_{c['copernicus-marine:version']}")
   if c.get("updated"):
     parts.append(f"{c['id']} updated {c['updated']}")
   return ", ".join(parts) or None
@@ -168,6 +176,7 @@ def provenance_for(extraction: Extraction, code_version: str) -> dict:
   """The values file's provenance: producer, dataset, sources (one `data` entry per request URL and the collection
   JSON as `product`), method, code, licence, created and source_version. `write_values()` adds indicator, coll,
   contract and rows."""
+  from om_extract.engine_arco import ARCO_METHOD
   x = extraction
   c = x.collection
   return {
@@ -176,8 +185,9 @@ def provenance_for(extraction: Extraction, code_version: str) -> dict:
     "sources": [*({"href": u, "item": None, "role": "data"} for u in x.urls),
                 {"href": collection_href(x), "item": None, "role": "product"}],
     "source_version": source_version(c),
-    "method": METHOD,
-    "code": {"name": "om-extract", "version": code_version, "adapter": ADAPTER},
+    "method": METHOD if x.arco is None else ARCO_METHOD,
+    "code": {"name": "om-extract", "version": code_version,
+             "adapter": ADAPTER if x.arco is None else "om_extract.engine_arco"},
     "license": c.get("license") or "other",
     "created": utc_now(),
   }

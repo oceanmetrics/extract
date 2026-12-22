@@ -1,3 +1,22 @@
+# om-extract 0.7.0 (2026-12-22)
+
+- **The statistics of a Copernicus Marine dataset come from Copernicus Marine's own ARCO store** (README "Readers:
+  Copernicus Marine ARCO stores"): `om-extract run --cmems <dataset id> --chunks DIR [--stats-dir DIR]`
+  (`run.run(cmems=)`, `engine_arco.extract_arco()`), in place of `--collection`. The dataset of the newest version is
+  found in Copernicus Marine's STAC and its `geoChunked` Zarr store is read anonymously over HTTPS
+  (`readers/arco.py`: `describe()`, `ZarrStore`, `decode_time()`, `surface_index()`, `final_end()`): no login, no
+  Toolbox and no ERDDAP. The rule, the mask, the chunk store, the SQL and the files are the chunked engine's; the
+  parity test gives the same mask and statistics from a Zarr store as from an ERDDAP on one grid. The surface level is
+  the level nearest 0 m; an analysis-forecast dataset (`_anfc_`) ends at the last step whose period ended 15 days
+  before the run (its forecast and the two weeks its analysis revises are left out); a chunk the store lacks reads as
+  fill. Every request carries `x-cop-client=oceanmetrics-extract` and the version.
+- Such a run's provenance has a `copernicus_marine` block (product, dataset, version, DOI, citation, STAC item, store,
+  asset, level, the record's end) in place of the griddap keys; its Item has `copernicus-marine:*` properties and links
+  the dataset's STAC item; its values are the metric `copernicus:<dataset>:<variable>:mean` (`values.ARCO_FAMILY`)
+  with the product cited. `stats-collection` describes a Copernicus Marine dataset from its STAC, never from an ERDDAP
+  collection. The ERDDAP path is unchanged.
+- `numcodecs` is a dependency (the stores' blosc chunks).
+
 # om-extract 0.6.11 (2026-12-21)
 
 - The accept list may end with a column `dates_filled` (`parity.ACCEPT_FILLED`): the days the published file lacks inside

@@ -207,12 +207,14 @@ def build_item(prov: dict, geometry: Any, place_name: str, dataset_title: str, *
   status = item_status(prov, collection)
   first = record_start(prov, collection)
   coll = coll or default_coll(pid)
+  cm = prov.get("copernicus_marine")         # a Copernicus Marine ARCO run (om_extract.engine_arco): no griddap keys
   assets = {
     "data": {"href": rel, "type": "application/vnd.apache.parquet", "title": f"{var} statistics for {place_name}",
              "roles": ["data"], "table:columns": table_columns(prov["categorical"], coll),
              **file_stats(parquet)},
     "provenance": {"href": rel[: -len(".parquet")] + ".provenance.json", "type": "application/json",
-                   "title": "the griddap URLs, mask size and SQL this file was built from", "roles": ["metadata"],
+                   "title": ("the Copernicus Marine store, mask size and SQL this file was built from" if cm else
+                             "the griddap URLs, mask size and SQL this file was built from"), "roles": ["metadata"],
                    **file_stats(parquet.with_name(parquet.name[: -len(".parquet")] + ".provenance.json")
                                 if parquet is not None else None)},
   }
@@ -229,15 +231,18 @@ def build_item(prov: dict, geometry: Any, place_name: str, dataset_title: str, *
     "erddap-places:categorical": prov["categorical"], "erddap-places:mask_cells": prov["mask_cells"],
     "erddap-places:lobes": prov["lobes"],
     **({"erddap-places:griddap_urls": prov["griddap_urls"]} if prov.get("griddap_urls") else {}),
-    "erddap-places:griddap_url_templates": prov["griddap_url_templates"],
-    "erddap-places:griddap_requests": prov["griddap_requests"],
+    **({"erddap-places:griddap_url_templates": prov["griddap_url_templates"],
+        "erddap-places:griddap_requests": prov["griddap_requests"]} if not cm else {
+       "copernicus-marine:product": cm["product"], "copernicus-marine:dataset_version": cm["version"],
+       "copernicus-marine:store": cm["store"], "copernicus-marine:chunk_reads": cm["chunk_reads"]}),
   }
   via = dataset_via(collection)
   links = [
     {"rel": "root", "href": "../../catalog.json", "type": "application/json"},
     {"rel": "parent", "href": "../collection.json", "type": "application/json"},
     {"rel": "collection", "href": "../collection.json", "type": "application/json"},
-    {"rel": "related", "href": f"../../erddap/{dsid}/collection.json", "type": "application/json", "title": dataset_title},
+    {"rel": "related", "href": cm["stac_item"] if cm else f"../../erddap/{dsid}/collection.json",
+     "type": "application/json", "title": dataset_title},
     {"rel": "related", "href": f"../../{coll}/collection.json", "type": "application/json",
      "title": collection_title(coll)},
     *([{**via, "rel": "via", "type": "text/html"}] if via else []),
