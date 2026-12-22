@@ -35,12 +35,17 @@ def _parser() -> argparse.ArgumentParser:
                                   "<out>/provenance.json and <out>/values/indicator=<id>/coll=<slug>/data.parquet "
                                   "(validated against the values contract). With --chunks, the chunked engine over "
                                   "the whole record; with --stats-dir, erddap-places' stats/ layout and its STAC Item. "
-                                  "--reader copernicus: one Copernicus Marine variable by the cell-centre mean.")
+                                  "--reader copernicus: one Copernicus Marine variable by the cell-centre mean. "
+                                  "--cmems: the chunked engine over a Copernicus Marine dataset's own ARCO store "
+                                  "(its STAC and Zarr store, anonymously; no login, no ERDDAP).")
   rn.add_argument("--reader", default="auto", choices=["auto", "copernicus"],
                   help="auto (default): the reader the collection's profile names; copernicus: the Copernicus Marine "
                        "Toolbox (--dataset, the maintainer's login in ~/.copernicusmarine)")
   rn.add_argument("--collection", help="path or URL of the layer's collection.json (not with --reader copernicus)")
   rn.add_argument("--dataset", help="--reader copernicus: the Copernicus Marine dataset id")
+  rn.add_argument("--cmems", metavar="DATASET",
+                  help="a Copernicus Marine dataset id (cmems_mod_...): the chunked engine over its ARCO store, in place "
+                       "of --collection; needs --chunks")
   rn.add_argument("--place", required=True, help="the gazetteer place id (ONMS:CINMS)")
   rn.add_argument("--geometry", help="the place geometry: a WKB file, or a GeoJSON file (default: read from the "
                                      "gazetteer, --coll and --base)")
@@ -176,9 +181,16 @@ def main(argv: list[str] | None = None) -> int:
     try:
       if args.reader == "copernicus":
         res = _run_copernicus(args)
+      elif args.cmems:
+        if args.collection:
+          raise ValueError("give --collection or --cmems, not both")
+        from om_extract.run import run
+        res = run(None, args.place, args.geometry, args.var, args.t0, args.t1, args.out, stat=args.stat,
+                  coll=args.coll, chunks=args.chunks, stats_dir=args.stats_dir, base=args.base,
+                  internal=args.places_internal, log=print, cmems=args.cmems)
       else:
         if not args.collection:
-          raise ValueError("--collection is required (or --reader copernicus with --dataset)")
+          raise ValueError("--collection is required (or --cmems, or --reader copernicus with --dataset)")
         from om_extract.run import run
         res = run(args.collection, args.place, args.geometry, args.var, args.t0, args.t1, args.out, stat=args.stat,
                   coll=args.coll, slab_dir=args.slab_dir, chunks=args.chunks, stats_dir=args.stats_dir,

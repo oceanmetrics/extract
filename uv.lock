@@ -786,12 +786,13 @@ wheels = [
 
 [[package]]
 name = "om-extract"
-version = "0.6.11"
+version = "0.7.0"
 source = { editable = "." }
 dependencies = [
     { name = "duckdb" },
     { name = "httpx" },
     { name = "jsonschema" },
+    { name = "numcodecs" },
     { name = "numpy" },
     { name = "pyarrow" },
     { name = "pyyaml" },
@@ -823,6 +824,7 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.28" },
     { name = "jsonschema", specifier = ">=4.23" },
     { name = "netcdf4", marker = "extra == 'cmems'", specifier = ">=1.7" },
+    { name = "numcodecs", specifier = ">=0.13" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "pyarrow", specifier = ">=21" },
     { name = "pyyaml", specifier = ">=6" },

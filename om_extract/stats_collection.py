@@ -52,6 +52,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
+from om_extract.readers.arco import dataset_collection, describe, is_cmems
 from om_extract._js import js_json
 from om_extract.places import LEGACY_COLLECTION, SANCTUARIES_COLLECTION, canonical_coll, default_coll
 from om_extract.stac import (EXT_FILE, EXT_TABLE, STAC_VERSION, collection_title, file_stats, item_id, item_status,
@@ -188,6 +189,16 @@ def order_refs(refs: list[dict], previous: list[str]) -> list[dict]:
 
 
 # -- the datasets' collections ------------------------------------------------------------------------------------------
+def dataset_href(dataset_id: str, collection: dict | None) -> str:
+  """Where a source dataset is described: a Copernicus Marine dataset's own STAC item (its collection's `self`), else
+  the gazetteer's ERDDAP dataset collection `../erddap/<dataset>/collection.json`."""
+  if is_cmems(dataset_id):
+    for lk in (collection or {}).get("links") or []:
+      if lk.get("rel") == "self":
+        return lk["href"]
+  return f"../erddap/{dataset_id}/collection.json"
+
+
 def dataset_via(dataset_id: str, collection: dict | None) -> dict | None:
   """`datasetVia()`: the collection's `rel: via` text/html link as {href, title} (title the dataset id when absent)."""
   for lk in (collection or {}).get("links") or []:
@@ -256,7 +267,7 @@ def build_collection(refs: list[dict], collections: dict[str, dict], pending: li
       {"rel": "parent", "href": "../catalog.json", "type": "application/json"},
       {"rel": "agents", "href": "./AGENTS.md", "type": "text/markdown", "title": "Agent/LLM usage guide"},
       {"rel": "describedby", "href": "./README.md", "type": "text/markdown", "title": "Human-readable documentation"},
-      *({"rel": "related", "href": f"../erddap/{d}/collection.json", "type": "application/json",
+      *({"rel": "related", "href": dataset_href(d, collections.get(d)), "type": "application/json",
          "title": f"source dataset: {d}"} for d in datasets),
       *({"rel": "related", "href": f"../{c}/collection.json", "type": "application/json", "title": collection_title(c)}
         for c in colls),
@@ -385,7 +396,8 @@ def rebuild(units: Iterable[dict], out_dir: str | Path, *, host: str = STORAGE_H
 
   An Item is read from `local_items` (Item files or folders of them: the units this run published) when there, else
   from `<host>/gazetteer/stats/items/<id>.json`; the order comes from the host's current `collection.json`, the
-  providers and via pages from `<host>/gazetteer/erddap/<dataset>/collection.json`. Returns
+  providers and via pages from `<host>/gazetteer/erddap/<dataset>/collection.json` (a Copernicus Marine dataset's from
+  Copernicus Marine's STAC: `readers.arco.describe()`). Returns
   {collection, thumbnail, items, pending, local, previous}; the thumbnail is written first, the collection last."""
   units = [u for u in units if is_listed(u["coll"])]
   base = f"{host.rstrip('/')}/gazetteer"
@@ -414,6 +426,9 @@ def rebuild(units: Iterable[dict], out_dir: str | Path, *, host: str = STORAGE_H
   datasets = _first_seen(r["dataset_id"] for r in refs)
   collections = {}
   for d in datasets:
+    if is_cmems(d):                # a Copernicus Marine dataset: its own STAC, never an ERDDAP collection
+      collections[d] = dataset_collection(describe(d, fetch))
+      continue
     body = fetch(f"{base}/erddap/{d}/collection.json")
     if body is None:
       raise ValueError(f"no dataset collection for {d} at {base}/erddap/{d}/collection.json")
